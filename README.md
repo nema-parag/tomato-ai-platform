@@ -6,7 +6,7 @@
 
 Internal multi-provider LLM platform built for 40 product teams: an OpenAI-compatible gateway (`POST /v1/chat/completions`, `GET /v1/models`) with policy routing (`cheapest` / `fastest` / `best_quality` + per-route `X-Tomato-Policy`), circuit-breaker fallbacks (shadow-isolated & 429-aware), micro-INR budgets & key rotation, stateless HMAC-SHA256 signed API keys for serverless horizontal scaling, tenant-isolated semantic caching (live `gemini-embedding-001` embeddings + Qdrant REST support), PII/topic/schema guardrails (English + Hindi), a zero-deploy prompt registry with cross-process hot reload, offline evals, non-blocking async tracing (Redis Streams / ClickHouse HTTP / SQLite WAL), Prometheus `/metrics`, a reference refund-resolution agent, shadow traffic, A/B routing, and an MCP analytics server (`mcp 1.x` & `2.x`).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for Mermaid architecture & circuit-breaker diagrams and full walkthrough answers.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for Mermaid architecture & circuit-breaker diagrams and full walkthrough answers.
 
 ## Architecture
 
