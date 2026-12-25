@@ -68,7 +68,7 @@ The repository includes [vercel.json](vercel.json) and a unified FastAPI entrypo
 
 ### 3. Run Tests & Load Benchmark Locally (Zero External Services Needed)
 ```bash
-python -m unittest -v tests/test_platform.py   # 12 tests (M1–M8, G2, sync, HMAC keys, ADMIN_TOKEN, policy cache, stream EMA)
+python -m unittest -v tests/test_platform.py   # 13 tests (M1–M8, G2, sync, HMAC keys, ADMIN_TOKEN, policy cache, stream EMA, Redis sync)
 python -m scripts.load_test --mode engine --concurrency 50 --rounds 2
 python -m scripts.demo_e2e
 python -m scripts.verify_live   # full 15-check live acceptance suite against running services
@@ -122,6 +122,45 @@ python -m scripts.load_test --mode http --url http://localhost:8000 --concurrenc
 - **M8 Reference Agent:** Refund-resolution agent (`services/refund_agent/`) with 4 tools over a mock orders SQLite DB, routing exclusively through `/v1/chat/completions` with `X-Session-Id` trace stitching (preserves Gemini 3.x `thought_signature` on multi-turn tool calls).
 - **G1–G3 & Bonus:** Full tabbed Admin UI (`/ui` — teams/budgets/policies editor, prompt create & promote, eval datasets & matrix runner, shadow & A/B dashboards, circuit breakers), 50-stream load test, async shadow traffic with comparison report, MCP analytics server (`services/mcp_server/server.py`, compatible with both `mcp 1.x` and `mcp 2.x`), A/B sticky weighted routing with online metrics, and Hindi PII detection.
 - **Zero-dependency `.env` loader:** `tomato_core/config.py` automatically reads `.env` without overriding explicit env vars.
+
+## Test Logins & Access (Demo Deployment)
+
+| Surface | Access / Credentials |
+| :--- | :--- |
+| **Admin Console UI** (`/`, `/ui`) | **No login required** on the live public demo (`ADMIN_TOKEN` intentionally left unset so evaluators can inspect all 5 tabs directly; when `ADMIN_TOKEN` is configured, `/api/teams*`, `/api/keys*`, `/api/prompts*`, and `/api/evals*` require `Authorization: Bearer <ADMIN_TOKEN>` or `X-Admin-Token`). |
+| **Gateway API Key** (`POST /v1/chat/completions`) | Mint a fresh isolated team & key anytime via `POST /api/eval/team` (or the **Teams** tab → *Create Team*). On Vercel, keys are HMAC-SHA256 signed (`tm_s_...`) and persisted in shared Upstash Redis. |
+| **Demo Prompt & Eval Seed** | Click **Load Sample Prompts & Dataset** in the **Prompt Registry** tab to create `refund-policy` (`v1` prod, `v2` draft) and `refund-golden` in one click. |
+| **Mock Orders DB** (M8 Agent) | Pre-seeded orders include `ORD-1001` (auto-refund eligible, under ₹500) and `ORD-1002` (escalation > ₹500); inspect via `GET /orders` and `GET /escalations`. |
+
+## Feature Status Matrix
+
+| ID | Feature | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **M1** | OpenAI-compatible gateway (SSE + tools, ≥2 providers, per-team keys) | **Live & Verified** | Real `gemini` (`gemini-3.5-flash-lite`, `gemini-3-flash-preview`) + `groq` (`qwen/qwen3.8-27b`, `openai/gpt-oss-120b`); OpenAI & Anthropic adapters also included. |
+| **M2** | Routing policies, retries, circuit breaker, chaos failover | **Live & Verified** | `cheapest` / `fastest` (sync + stream EMA TTFB) / `best_quality`, `X-Tomato-Policy`, `429`-aware breaker, isolated `X-Tomato-Chaos`. |
+| **M3** | RPM limits, token & ₹ budgets, exact accounting | **Live & Verified** | Integer micro-INR math, Redis Lua sliding-window RPM, `429` + `Retry-After`. |
+| **M4** | Tenant-isolated semantic cache + safety gates | **Live & Verified** | Live `gemini-embedding-001` (`threshold=0.82`), exact + paraphrase hits, policy/team/prompt/schema partition, entity/negation checks; optional Qdrant backend. |
+| **M5** | PII redaction, blocked topics, JSON Schema + 1 repair retry | **Live & Verified** | Email/PAN/Phone/Verhoeff Aadhaar + Hindi; repair retry mock-tested in CI (`13/13`). |
+| **M6** | Versioned prompt registry, evals (`v1` vs `v2` × 2 models), hot promote | **Live & Verified** | Zero-deploy alias rollout + live 4-cell eval matrix verified. |
+| **M7** | Async trace pipeline & observability dashboard | **Live & Verified** | Non-blocking queue → Upstash Redis / SQLite WAL / optional ClickHouse HTTP; Prometheus `/metrics`; zero split-brain live on Vercel. |
+| **M8** | Refund-resolution agent through gateway | **Live & Verified** | 4 tools (`lookup_order`, `check_refund_policy`, `process_refund`, `escalate_ticket`) over mock orders DB with `X-Session-Id` trace stitching. |
+| **G1** | Admin UI for teams, keys, budgets, policies | **Live & Verified** | 5-tab console with Trace Inspector, Keys/Usage & Prompt Preview modals. |
+| **G2** | 50-stream concurrent SSE load test (`p95 < 50 ms` OH) | **Verified (Local + CI)** | `p95 = 0.36 ms` engine / `0.52 ms` live HTTP; runs on every CI push. |
+| **G3** | Shadow traffic + comparison report | **Live & Verified** | Breaker-isolated async mirroring; persisted in Upstash Redis. |
+| **Bonus** | MCP analytics server, A/B routing, Hindi PII | **Live & Verified** | `mcp 1.x`/`2.x` + HTTP `/api/mcp/*`; A/B sticky routing w/ `FB %`; Devanagari phone/Aadhaar/name/address redaction. |
+
+## AI Usage Log
+
+- **Tools used:** Antigravity coding agent (with Gemini models) for iterative implementation, code review, live API/browser auditing, and documentation.
+- **What AI helped with:**
+  - Reviewing and hardening the extracted starter architecture (`tomato_core`, `services`, `api/index.py`, `docker-compose.yml`, `.github/workflows/ci.yml`).
+  - Updating provider adapters for real free-tier APIs (`groq` OpenAI-compatible adapter, Gemini 3.x `thought_signature` preservation and foreign-tool-call sanitization, `gemini-embedding-001` calibration).
+  - Adding serverless reliability fixes (stateless HMAC-SHA256 `tm_s_` keys, shared Upstash Redis sync in `PlatformStore`, optional `ADMIN_TOKEN` guard, security headers, `.python-version`, `mcp` CI dependency, Docker build validation in CI).
+  - Running repeated strict evaluator passes (local `unittest`, live HTTP probes, edge-case audit, and headless browser inspection) and fixing surfaced defects (`X-Tomato-Policy` cache partition leak, empty `messages[]` Pydantic validation, mid-stream `502` trace code, streaming EMA TTFB, and Admin UI overflow/alignment bugs).
+- **What was manually configured & verified by the author:**
+  - Provisioning real `GEMINI_API_KEY` and `GROQ_API_KEY` credentials in local `.env` and Vercel project settings (never committed).
+  - Creating the public GitHub repository, connecting Vercel GitHub integration, attaching Upstash Redis from Vercel Marketplace, and filling repository metadata.
+  - Reviewing all changes, commits, CI runs, and live production endpoints.
 
 ## Walkthrough Notes
 
