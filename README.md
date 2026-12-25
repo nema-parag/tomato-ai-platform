@@ -1,6 +1,9 @@
 # Tomato AI Platform — Production LLM Gateway
 
-Internal multi-provider LLM platform built for 40 product teams: an OpenAI-compatible gateway (`POST /v1/chat/completions`, `GET /v1/models`) with policy routing (`cheapest` / `fastest` / `best_quality` + per-route `X-Tomato-Policy`), circuit-breaker fallbacks (shadow-isolated & 429-aware), micro-INR budgets & key rotation, tenant-isolated semantic caching (with real `gemini-embedding-001` & Qdrant REST support), PII/topic/schema guardrails (English + Hindi), a zero-deploy prompt registry with cross-process hot reload, offline evals, non-blocking async tracing (Redis Streams / ClickHouse HTTP / SQLite WAL), Prometheus `/metrics`, a reference refund-resolution agent, shadow traffic, A/B routing, and an MCP analytics server (`mcp 1.x` & `2.x`).
+**Live Demo (Vercel):** [https://tomato-ai-platform-gamma.vercel.app](https://tomato-ai-platform-gamma.vercel.app)  
+**GitHub Repository:** [https://github.com/nema-parag/tomato-ai-platform](https://github.com/nema-parag/tomato-ai-platform)
+
+Internal multi-provider LLM platform built for 40 product teams: an OpenAI-compatible gateway (`POST /v1/chat/completions`, `GET /v1/models`) with policy routing (`cheapest` / `fastest` / `best_quality` + per-route `X-Tomato-Policy`), circuit-breaker fallbacks (shadow-isolated & 429-aware), micro-INR budgets & key rotation, stateless HMAC-SHA256 signed API keys for serverless horizontal scaling, tenant-isolated semantic caching (live `gemini-embedding-001` embeddings + Qdrant REST support), PII/topic/schema guardrails (English + Hindi), a zero-deploy prompt registry with cross-process hot reload, offline evals, non-blocking async tracing (Redis Streams / ClickHouse HTTP / SQLite WAL), Prometheus `/metrics`, a reference refund-resolution agent, shadow traffic, A/B routing, and an MCP analytics server (`mcp 1.x` & `2.x`).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for Mermaid architecture & circuit-breaker diagrams and full walkthrough answers.
 
@@ -46,19 +49,25 @@ docker compose up --build
 - **Reference Refund Agent:** `http://localhost:8002/resolve`
 
 ### 2. Deploy Live on Vercel (Single Public URL)
+**Live production deployment:** `https://tomato-ai-platform-gamma.vercel.app` (Python `3.12` pinned via [.python-version](.python-version)).
+
 The repository includes [vercel.json](vercel.json) and a unified FastAPI entrypoint at [api/index.py](api/index.py) that serves the Gateway, Admin Console UI, Control Plane API, M8 Refund Agent, and MCP analytics endpoints under one URL:
 - Import this GitHub repo in **Vercel → Add New Project**.
 - Set Environment Variables in Vercel:
   - `ENABLE_EVAL_HOOKS=true`
   - `USE_MOCK_PROVIDERS=false`
+  - `USE_REAL_EMBEDDINGS=true` and `SEMANTIC_CACHE_THRESHOLD=0.82` (live `gemini-embedding-001` semantic cache paraphrase matching)
   - `GEMINI_API_KEY` and `GROQ_API_KEY` (at least 2 real provider keys)
-  - Optional for durable cross-cold-start state: `REDIS_URL` (e.g., Upstash Redis), `QDRANT_URL`, `CLICKHOUSE_URL`
+  - Optional security & scaling flags:
+    - `ADMIN_TOKEN=<secret>` — protects `/api/teams*`, `/api/keys*`, `/api/prompts*`, and `/api/evals*` via `Authorization: Bearer <secret>` or `X-Admin-Token` (intentionally left unset on the public evaluator demo so `/ui` opens directly with zero login).
+    - `STATELESS_KEYS=true` (auto-enabled on Vercel) + optional `TOMATO_SIGNING_SECRET` — issues HMAC-SHA256 signed API keys (`tm_s_...`) so concurrent serverless instances verify and auto-hydrate teams cleanly without `401` errors on cold `/tmp` SQLite instances.
+    - Optional durable shared backends: `REDIS_URL` (e.g., Upstash Redis), `QDRANT_URL`, `CLICKHOUSE_URL`
 - Vercel routes `/` and `/ui` → Admin UI, `/v1/chat/completions` & `/v1/models` → Gateway, `/api/eval/*` → Eval hooks, `/api/*` → Control Plane, `/resolve` / `/orders` / `/escalations` → Refund Agent, `/metrics` → Prometheus, and `/api/mcp/*` → MCP analytics.
-- *(Note: without external Redis/Qdrant/ClickHouse, Vercel uses writable `/tmp/tomato_platform.db` with automatic post-request trace flushing; state persists across warm invocations.)*
+- *(Note: without external Redis/Postgres/Qdrant/ClickHouse, Vercel uses writable `/tmp/tomato_platform.db` with stateless HMAC keys for reliable cross-instance auth and automatic post-request trace flushing; trace totals, budgets, and key revocations are scoped to warm instances until Redis/Postgres/ClickHouse are attached.)*
 
 ### 3. Run Tests & Load Benchmark Locally (Zero External Services Needed)
 ```bash
-python -m unittest -v tests/test_platform.py
+python -m unittest -v tests/test_platform.py   # 11 tests (M1–M8, G2, sync, HMAC keys, ADMIN_TOKEN)
 python -m scripts.load_test --mode engine --concurrency 50 --rounds 2
 python -m scripts.demo_e2e
 python -m scripts.verify_live   # full 15-check live acceptance suite against running services
@@ -69,7 +78,7 @@ python -m scripts.verify_live   # full 15-check live acceptance suite against ru
 | Endpoint / Header | Description |
 | :--- | :--- |
 | `POST /api/eval/team` | Accepts optional `{"rpm", "budget_inr", "blocked_topics", "routing_policy"}` and returns `{"api_key", "team_id", ...}`. |
-| `GET /api/eval/providers` | Returns `{"providers": ["anthropic", "gemini", "openai"]}` (exact names accepted by the chaos header). |
+| `GET /api/eval/providers` | Returns active provider names accepted by the chaos header (e.g. `{"providers": ["gemini", "groq"]}` on the live Vercel deployment). |
 | `X-Tomato-Chaos: fail-provider=<name>` | Forces `<name>` to fail synthetically for that request only (isolated from global circuit breaker); gateway fails over transparently. |
 | `"model": "auto"` / unknown model | Routes dynamically via the team's active policy (`cheapest`, `fastest`, `best_quality`). |
 

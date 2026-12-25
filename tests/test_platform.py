@@ -468,6 +468,111 @@ class TomatoPlatformTestSuite(unittest.IsolatedAsyncioTestCase):
             srv = build_fastmcp_server()
         self.assertIsNotNone(srv)
 
+    def test_stateless_hmac_keys_cross_instance_tamper_and_revocation(self) -> None:
+        from tomato_core.storage import PlatformStore
+
+        s1 = Settings(gemini_api_key="test-g", groq_api_key="test-q", signing_secret="")
+        s2 = Settings(gemini_api_key="test-g", groq_api_key="test-q", signing_secret="")
+        self.assertEqual(s1.signing_secret, s2.signing_secret)
+        self.assertEqual(len(s1.signing_secret), 64)
+
+        with tempfile.TemporaryDirectory() as td:
+            store_a = PlatformStore(os.path.join(td, "a.db"), stateless_keys=True, signing_secret="shared-secret-123")
+            store_b = PlatformStore(os.path.join(td, "b.db"), stateless_keys=True, signing_secret="shared-secret-123")
+            store_c = PlatformStore(os.path.join(td, "c.db"), stateless_keys=True, signing_secret="wrong-secret-999")
+            try:
+                team, key1 = store_a.create_team_with_key(
+                    name="serverless-burst",
+                    rpm=45,
+                    budget_inr=12.5,
+                    routing_policy="fastest",
+                    blocked_topics=["politics"],
+                    cache_threshold=0.82,
+                )
+                self.assertTrue(key1.startswith("tm_s_"))
+
+                # Fresh empty DB verifies and auto-hydrates team without shared SQLite
+                resolved = store_b.resolve_api_key(key1)
+                self.assertIsNotNone(resolved)
+                assert resolved is not None
+                b_team, _, b_prefix = resolved
+                self.assertEqual(b_team.team_id, team.team_id)
+                self.assertEqual(b_team.rpm, 45)
+                self.assertEqual(b_team.routing_policy, "fastest")
+                self.assertEqual(b_team.blocked_topics, ["politics"])
+                self.assertAlmostEqual(b_team.cache_threshold, 0.82)
+
+                # Additional issued key has unique prefix and also verifies on store_b
+                extra = store_a.create_api_key(team.team_id)
+                key2 = extra["api_key"]
+                self.assertNotEqual(key1[:16], key2[:16])
+                self.assertIsNotNone(store_b.resolve_api_key(key2))
+
+                # Wrong signing secret rejects
+                self.assertIsNone(store_c.resolve_api_key(key1))
+
+                # Tampered signature or payload rejects
+                tampered_sig = key1[:-1] + ("A" if key1[-1] != "A" else "B")
+                self.assertIsNone(store_b.resolve_api_key(tampered_sig))
+                head, sig = key1.rsplit(".", 1)
+                tampered_body = head[:-1] + ("A" if head[-1] != "A" else "B") + "." + sig
+                self.assertIsNone(store_b.resolve_api_key(tampered_body))
+
+                # Revocation still honored even when HMAC signature is valid
+                self.assertTrue(store_b.revoke_api_key(b_prefix))
+                self.assertIsNone(store_b.resolve_api_key(key1))
+                # Second key remains active
+                self.assertIsNotNone(store_b.resolve_api_key(key2))
+            finally:
+                store_a.close()
+                store_b.close()
+                store_c.close()
+
+    def test_optional_admin_token_guard(self) -> None:
+        import importlib
+        import sys
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as td:
+            env = {
+                "DATABASE_URL": f"sqlite:///{os.path.join(td, 'cp_auth.db')}",
+                "ORDERS_DB_PATH": os.path.join(td, "orders_auth.db"),
+                "USE_MOCK_PROVIDERS": "true",
+                "ADMIN_TOKEN": "",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                sys.modules.pop("api.index", None)
+                api_mod = importlib.import_module("api.index")
+                try:
+                    client = TestClient(api_mod.app)
+                    # Open when ADMIN_TOKEN is unset
+                    self.assertEqual(client.get("/api/teams").status_code, 200)
+
+                    # Enforced when ADMIN_TOKEN is configured
+                    with patch.object(api_mod.settings, "admin_token", "top-secret-admin"):
+                        self.assertEqual(client.get("/api/teams").status_code, 401)
+                        self.assertEqual(
+                            client.get("/api/teams", headers={"Authorization": "Bearer wrong"}).status_code,
+                            401,
+                        )
+                        self.assertEqual(
+                            client.get("/api/teams", headers={"Authorization": "Bearer top-secret-admin"}).status_code,
+                            200,
+                        )
+                        self.assertEqual(
+                            client.get("/api/teams", headers={"X-Admin-Token": "top-secret-admin"}).status_code,
+                            200,
+                        )
+                        # UI, health, and eval hooks stay reachable
+                        self.assertEqual(client.get("/health").status_code, 200)
+                        self.assertEqual(client.get("/ui").status_code, 200)
+                        self.assertEqual(client.get("/api/eval/providers").status_code, 200)
+                finally:
+                    api_mod.engine.store.close()
+                    api_mod.orders_db._conn.close()
+                    sys.modules.pop("api.index", None)
+
 
 if __name__ == "__main__":
     unittest.main()

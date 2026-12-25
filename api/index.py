@@ -14,12 +14,13 @@ and PlatformStore (zero self-HTTP deadlocks, writable /tmp SQLite on serverless)
 """
 from __future__ import annotations
 
+import hmac
 import os
 import pathlib
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -223,12 +224,30 @@ async def list_catalog_models():
     }
 
 
-@app.get("/api/teams")
+def _require_admin(
+    authorization: Optional[str] = Header(default=None),
+    x_admin_token: Optional[str] = Header(default=None),
+) -> None:
+    """Optional ADMIN_TOKEN guard for admin write/config endpoints (open when unset for zero-login demo)."""
+    expected = settings.admin_token
+    if not expected:
+        return
+    provided = x_admin_token or ""
+    if not provided and authorization and authorization.lower().startswith("bearer "):
+        provided = authorization.split(" ", 1)[1].strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Admin authentication required (Authorization: Bearer <ADMIN_TOKEN> or X-Admin-Token).",
+        )
+
+
+@app.get("/api/teams", dependencies=[Depends(_require_admin)])
 async def list_teams():
     return {"teams": engine.store.list_teams()}
 
 
-@app.post("/api/teams")
+@app.post("/api/teams", dependencies=[Depends(_require_admin)])
 async def create_team(body: EvalTeamCreateRequest):
     team, api_key = engine.store.create_team_with_key(
         name=body.name,
@@ -243,7 +262,7 @@ async def create_team(body: EvalTeamCreateRequest):
     return {"team_id": team.team_id, "name": team.name, "api_key": api_key}
 
 
-@app.patch("/api/teams/{team_id}")
+@app.patch("/api/teams/{team_id}", dependencies=[Depends(_require_admin)])
 async def update_team(team_id: str, updates: Dict[str, Any]):
     team = engine.store.update_team(team_id, updates)
     if not team:
@@ -264,12 +283,12 @@ async def update_team(team_id: str, updates: Dict[str, Any]):
     }
 
 
-@app.get("/api/teams/{team_id}/keys")
+@app.get("/api/teams/{team_id}/keys", dependencies=[Depends(_require_admin)])
 async def list_team_keys(team_id: str):
     return {"keys": engine.store.list_api_keys(team_id)}
 
 
-@app.post("/api/teams/{team_id}/keys")
+@app.post("/api/teams/{team_id}/keys", dependencies=[Depends(_require_admin)])
 async def issue_team_key(team_id: str):
     try:
         return engine.store.create_api_key(team_id)
@@ -277,7 +296,7 @@ async def issue_team_key(team_id: str):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.post("/api/keys/{key_prefix}/revoke")
+@app.post("/api/keys/{key_prefix}/revoke", dependencies=[Depends(_require_admin)])
 async def revoke_key(key_prefix: str):
     ok = engine.store.revoke_api_key(key_prefix)
     if not ok:
@@ -285,7 +304,7 @@ async def revoke_key(key_prefix: str):
     return {"key_prefix": key_prefix, "active": False}
 
 
-@app.get("/api/teams/{team_id}/usage")
+@app.get("/api/teams/{team_id}/usage", dependencies=[Depends(_require_admin)])
 async def get_team_usage(team_id: str):
     await _ensure_flushed()
     team = engine.store.get_team(team_id)
@@ -305,12 +324,12 @@ async def get_team_usage(team_id: str):
     }
 
 
-@app.get("/api/prompts")
+@app.get("/api/prompts", dependencies=[Depends(_require_admin)])
 async def list_prompts(team_id: Optional[str] = None):
     return {"prompts": engine.prompts.list_prompts(team_id=team_id)}
 
 
-@app.post("/api/prompts")
+@app.post("/api/prompts", dependencies=[Depends(_require_admin)])
 async def create_prompt(body: PromptCreateRequest):
     return engine.prompts.create_version(
         team_id=body.team_id,
@@ -321,7 +340,7 @@ async def create_prompt(body: PromptCreateRequest):
     )
 
 
-@app.post("/api/prompts/{team_id}/{slug}/promote")
+@app.post("/api/prompts/{team_id}/{slug}/promote", dependencies=[Depends(_require_admin)])
 async def promote_prompt(team_id: str, slug: str, body: PromptPromoteRequest):
     try:
         res = engine.prompts.promote(team_id=team_id, slug=slug, version=body.version, alias=body.alias)
@@ -331,7 +350,7 @@ async def promote_prompt(team_id: str, slug: str, body: PromptPromoteRequest):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.get("/api/evals/datasets")
+@app.get("/api/evals/datasets", dependencies=[Depends(_require_admin)])
 async def list_eval_datasets(team_id: Optional[str] = None):
     with engine.store._lock:
         if team_id:
@@ -357,12 +376,12 @@ async def list_eval_datasets(team_id: Optional[str] = None):
     }
 
 
-@app.post("/api/evals/datasets")
+@app.post("/api/evals/datasets", dependencies=[Depends(_require_admin)])
 async def create_eval_dataset(body: EvalDatasetCreateRequest):
     return eval_runner.create_dataset(body.team_id, body.name, body.items)
 
 
-@app.post("/api/evals/runs")
+@app.post("/api/evals/runs", dependencies=[Depends(_require_admin)])
 async def create_eval_run(body: EvalRunCreateRequest):
     try:
         return await eval_runner.run_comparison(
@@ -376,7 +395,7 @@ async def create_eval_run(body: EvalRunCreateRequest):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.get("/api/evals/runs")
+@app.get("/api/evals/runs", dependencies=[Depends(_require_admin)])
 async def list_eval_runs(team_id: Optional[str] = None):
     return {"runs": eval_runner.list_runs(team_id=team_id)}
 

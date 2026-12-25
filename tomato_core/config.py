@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
+import secrets
 from dataclasses import dataclass, field
 from typing import Dict, List
 
@@ -171,9 +173,29 @@ class Settings:
     gateway_base_url: str = field(
         default_factory=lambda: os.getenv("GATEWAY_BASE_URL", "http://localhost:8000")
     )
+    admin_token: str = field(default_factory=lambda: os.getenv("ADMIN_TOKEN", ""))
+    stateless_keys: bool = field(
+        default_factory=lambda: (
+            os.getenv("STATELESS_KEYS", "").lower() == "true"
+            or (os.getenv("STATELESS_KEYS", "") == "" and bool(os.getenv("VERCEL")))
+        )
+    )
+    signing_secret: str = field(default_factory=lambda: os.getenv("TOMATO_SIGNING_SECRET", ""))
     enabled_providers: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if not self.signing_secret:
+            seed_parts = [
+                self.gemini_api_key,
+                self.groq_api_key,
+                self.openai_api_key,
+                self.anthropic_api_key,
+            ]
+            if any(seed_parts):
+                material = "tomato-key-signing-v1|" + "|".join(seed_parts)
+                self.signing_secret = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            else:
+                self.signing_secret = secrets.token_hex(32)
         if not self.enabled_providers:
             raw = os.getenv("ENABLED_PROVIDERS", "")
             if raw.strip():

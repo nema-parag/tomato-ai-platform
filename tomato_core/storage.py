@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import secrets
 import sqlite3
@@ -15,6 +17,82 @@ from tomato_core.config import MICRO_INR_PER_INR
 
 def hash_api_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    pad = "=" * ((4 - len(data) % 4) % 4)
+    return base64.urlsafe_b64decode(data + pad)
+
+
+def encode_stateless_key(team: "TeamRecord", signing_secret: str, nonce: Optional[str] = None) -> Optional[str]:
+    """
+    Encode a compact HMAC-SHA256 signed API key carrying TeamRecord metadata so
+    ephemeral serverless instances (e.g. Vercel /tmp SQLite) verify and auto-hydrate
+    the team on first sight with zero shared DB round-trips.
+    Format: tm_s_<8-hex-nonce>_<b64url-json>.<b64url-hmac24>
+    """
+    if not signing_secret:
+        return None
+    key_nonce = (nonce or secrets.token_hex(4))[:8]
+    payload = {
+        "v": 1,
+        "tid": team.team_id,
+        "n": team.name[:64],
+        "rpm": int(team.rpm),
+        "b": int(team.budget_micro_inr),
+        "tb": int(team.token_budget),
+        "rp": team.routing_policy,
+        "bt": list(team.blocked_topics[:16]),
+        "ct": float(team.cache_threshold),
+        "ttl": int(team.cache_ttl_sec),
+    }
+    raw_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    if len(raw_json) > 1536:
+        return None
+    payload_b64 = _b64url_encode(raw_json)
+    signing_input = f"{key_nonce}.{payload_b64}".encode("ascii")
+    mac = hmac.new(signing_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()[:24]
+    sig_b64 = _b64url_encode(mac)
+    return f"tm_s_{key_nonce}_{payload_b64}.{sig_b64}"
+
+
+def decode_stateless_key(raw_key: str, signing_secret: str) -> Optional[Tuple["TeamRecord", str]]:
+    """Verify HMAC signature and reconstruct (TeamRecord, key_prefix), or return None."""
+    if not signing_secret or not raw_key.startswith("tm_s_") or "." not in raw_key:
+        return None
+    body_part, sig_b64 = raw_key[5:].rsplit(".", 1)
+    if "_" not in body_part:
+        return None
+    key_nonce, payload_b64 = body_part.split("_", 1)
+    if len(key_nonce) != 8 or not payload_b64 or not sig_b64:
+        return None
+    signing_input = f"{key_nonce}.{payload_b64}".encode("ascii")
+    expected_mac = hmac.new(signing_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()[:24]
+    expected_sig = _b64url_encode(expected_mac)
+    if not hmac.compare_digest(sig_b64, expected_sig):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(payload_b64).decode("ascii"))
+        if payload.get("v") != 1 or not payload.get("tid"):
+            return None
+        team = TeamRecord(
+            team_id=str(payload["tid"]),
+            name=str(payload.get("n") or payload["tid"]),
+            rpm=int(payload["rpm"]),
+            budget_micro_inr=int(payload["b"]),
+            token_budget=int(payload["tb"]),
+            routing_policy=str(payload.get("rp") or "cheapest"),
+            blocked_topics=[str(x) for x in payload.get("bt", [])],
+            cache_threshold=float(payload.get("ct", 0.94)),
+            cache_ttl_sec=int(payload.get("ttl", 1800)),
+        )
+        return team, raw_key[:16]
+    except Exception:
+        return None
 
 
 @dataclass
@@ -40,10 +118,17 @@ class PlatformStore:
     SQL for Postgres (Control Plane) & ClickHouse (Traces) in Docker Compose deployments.
     """
 
-    def __init__(self, db_path: str = "./tomato_platform.db") -> None:
+    def __init__(
+        self,
+        db_path: str = "./tomato_platform.db",
+        stateless_keys: bool = False,
+        signing_secret: str = "",
+    ) -> None:
         if db_path.startswith("sqlite:///"):
             db_path = db_path.replace("sqlite:///", "", 1)
         self.db_path = db_path
+        self.stateless_keys = stateless_keys
+        self._signing_secret = signing_secret
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -260,7 +345,22 @@ class PlatformStore:
         team_id = f"team_{uuid.uuid4().hex[:10]}"
         team_name = name or team_id
         budget_micro = int(round(budget_inr * MICRO_INR_PER_INR))
-        raw_key = f"tm_live_{secrets.token_hex(4)}_{secrets.token_hex(16)}"
+        provisional = TeamRecord(
+            team_id=team_id,
+            name=team_name,
+            rpm=rpm,
+            budget_micro_inr=budget_micro,
+            token_budget=token_budget,
+            routing_policy=routing_policy,
+            blocked_topics=list(blocked_topics or []),
+            cache_threshold=cache_threshold,
+            cache_ttl_sec=cache_ttl_sec,
+        )
+        raw_key = None
+        if self.stateless_keys and self._signing_secret:
+            raw_key = encode_stateless_key(provisional, self._signing_secret)
+        if not raw_key:
+            raw_key = f"tm_live_{secrets.token_hex(4)}_{secrets.token_hex(16)}"
         key_prefix = raw_key[:16]
         key_hash = hash_api_key(raw_key)
         now = time.time()
@@ -306,20 +406,66 @@ class PlatformStore:
             if cached and cached[0] in self._team_cache:
                 return self._team_cache[cached[0]], key_hash, cached[1]
             row = self._conn.execute(
-                "SELECT team_id, key_prefix FROM api_keys WHERE key_hash = ? AND active = 1",
+                "SELECT team_id, key_prefix, active FROM api_keys WHERE key_hash = ?",
                 (key_hash,),
             ).fetchone()
-            if not row:
-                return None
-            team_row = self._conn.execute(
-                "SELECT * FROM teams WHERE team_id = ?", (row["team_id"],)
-            ).fetchone()
-            if not team_row:
-                return None
-            team = self._row_to_team(team_row)
-            self._team_cache[team.team_id] = team
-            self._key_cache[key_hash] = (team.team_id, row["key_prefix"])
-            return team, key_hash, row["key_prefix"]
+            if row:
+                if not row["active"]:
+                    return None
+                team_row = self._conn.execute(
+                    "SELECT * FROM teams WHERE team_id = ?", (row["team_id"],)
+                ).fetchone()
+                if not team_row:
+                    return None
+                team = self._row_to_team(team_row)
+                self._team_cache[team.team_id] = team
+                self._key_cache[key_hash] = (team.team_id, row["key_prefix"])
+                return team, key_hash, row["key_prefix"]
+
+            if self.stateless_keys and self._signing_secret:
+                decoded = decode_stateless_key(raw_key, self._signing_secret)
+                if decoded is not None:
+                    sig_team, key_prefix = decoded
+                    now = time.time()
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO teams (
+                            team_id, name, rpm, budget_micro_inr, token_budget, routing_policy,
+                            blocked_topics_json, cache_threshold, cache_ttl_sec, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            sig_team.team_id,
+                            sig_team.name,
+                            sig_team.rpm,
+                            sig_team.budget_micro_inr,
+                            sig_team.token_budget,
+                            sig_team.routing_policy,
+                            json.dumps(sig_team.blocked_topics),
+                            sig_team.cache_threshold,
+                            sig_team.cache_ttl_sec,
+                            now,
+                        ),
+                    )
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO api_keys (key_hash, key_prefix, team_id, active, created_at) VALUES (?, ?, ?, 1, ?)",
+                        (key_hash, key_prefix, sig_team.team_id, now),
+                    )
+                    self._conn.commit()
+                    krow = self._conn.execute(
+                        "SELECT team_id, key_prefix, active FROM api_keys WHERE key_hash = ?",
+                        (key_hash,),
+                    ).fetchone()
+                    if not krow or not krow["active"]:
+                        return None
+                    team_row = self._conn.execute(
+                        "SELECT * FROM teams WHERE team_id = ?", (krow["team_id"],)
+                    ).fetchone()
+                    team = self._row_to_team(team_row) if team_row else sig_team
+                    self._team_cache[team.team_id] = team
+                    self._key_cache[key_hash] = (team.team_id, krow["key_prefix"])
+                    return team, key_hash, krow["key_prefix"]
+            return None
 
     def get_team(self, team_id: str) -> Optional[TeamRecord]:
         with self._lock:
@@ -518,14 +664,19 @@ class PlatformStore:
         }
 
     def create_api_key(self, team_id: str) -> Dict[str, Any]:
-        raw_key = f"tm_live_{secrets.token_hex(4)}_{secrets.token_hex(16)}"
-        key_prefix = raw_key[:16]
-        key_hash = hash_api_key(raw_key)
         now = time.time()
         with self._lock:
-            trow = self._conn.execute("SELECT team_id FROM teams WHERE team_id = ?", (team_id,)).fetchone()
+            trow = self._conn.execute("SELECT * FROM teams WHERE team_id = ?", (team_id,)).fetchone()
             if not trow:
                 raise KeyError(f"Team '{team_id}' not found")
+            team = self._row_to_team(trow)
+            raw_key = None
+            if self.stateless_keys and self._signing_secret:
+                raw_key = encode_stateless_key(team, self._signing_secret)
+            if not raw_key:
+                raw_key = f"tm_live_{secrets.token_hex(4)}_{secrets.token_hex(16)}"
+            key_prefix = raw_key[:16]
+            key_hash = hash_api_key(raw_key)
             self._conn.execute(
                 "INSERT INTO api_keys (key_hash, key_prefix, team_id, active, created_at) VALUES (?, ?, ?, 1, ?)",
                 (key_hash, key_prefix, team_id, now),

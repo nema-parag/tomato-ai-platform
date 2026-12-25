@@ -88,7 +88,11 @@ class TomatoGatewayEngine:
         adapters: Optional[Dict[str, BaseProviderAdapter]] = None,
     ) -> None:
         self.settings = settings or Settings()
-        self.store = store or PlatformStore(self.settings.database_url)
+        self.store = store or PlatformStore(
+            self.settings.database_url,
+            stateless_keys=self.settings.stateless_keys,
+            signing_secret=self.settings.signing_secret,
+        )
         self.rate_limiter = RateLimiterAndBudgetManager(redis_url=self.settings.redis_url)
         self.pii_redactor = PIIRedactor()
         self.topic_guard = BlockedTopicGuard()
@@ -129,27 +133,27 @@ class TomatoGatewayEngine:
             return None
 
         self.embedder_name = model
+        import httpx
+
+        embed_client = httpx.Client(timeout=3.0)
 
         def _embed(text: str) -> Optional[np.ndarray]:
             cached = self._embed_lru.get(text)
             if cached is not None:
                 self._embed_lru.move_to_end(text)
                 return cached
-            import httpx
-
-            with httpx.Client(timeout=2.0) as client:
-                r = client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json={"model": model, "input": text},
-                )
-                if r.status_code != 200:
-                    return None
-                vec = np.array(r.json()["data"][0]["embedding"], dtype=np.float32)
-                self._embed_lru[text] = vec
-                if len(self._embed_lru) > 512:
-                    self._embed_lru.popitem(last=False)
-                return vec
+            r = embed_client.post(
+                url,
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": model, "input": text},
+            )
+            if r.status_code != 200:
+                return None
+            vec = np.array(r.json()["data"][0]["embedding"], dtype=np.float32)
+            self._embed_lru[text] = vec
+            if len(self._embed_lru) > 512:
+                self._embed_lru.popitem(last=False)
+            return vec
 
         return _embed
 
