@@ -21,3 +21,7 @@ jobs:
         run: python -m unittest -v tests/test_platform.py
       - name: 50-stream SSE load benchmark (<50ms p95)
         run: python -m scripts.load_test --mode engine --concurrency 50 --rounds 2
+      - name: Validate Docker Compose & build image
+        run: |
+          docker compose config -q
+          docker build -t tomato-ai-platform:ci .
