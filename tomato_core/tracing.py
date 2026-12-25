@@ -241,7 +241,7 @@ def compute_observability_metrics(
         lambda: {"requests": 0, "errors": 0, "latencies": []}
     )
     ab_agg: Dict[str, Dict[str, Any]] = defaultdict(
-        lambda: {"requests": 0, "errors": 0, "cost_micro_inr": 0, "latencies": []}
+        lambda: {"requests": 0, "errors": 0, "fallbacks": 0, "cost_micro_inr": 0, "latencies": []}
     )
 
     for r in rows:
@@ -264,6 +264,7 @@ def compute_observability_metrics(
             aba = ab_agg[r["ab_variant"]]
             aba["requests"] += 1
             aba["errors"] += 1 if int(r["status_code"]) >= 400 else 0
+            aba["fallbacks"] += 1 if int(r["fallback_triggered"]) == 1 else 0
             aba["cost_micro_inr"] += int(r["cost_micro_inr"])
             aba["latencies"].append(float(r["latency_ms"]))
 
@@ -295,6 +296,8 @@ def compute_observability_metrics(
         var: {
             "requests": v["requests"],
             "error_rate": round(v["errors"] / v["requests"], 4) if v["requests"] else 0.0,
+            "fallback_count": v["fallbacks"],
+            "fallback_rate": round(v["fallbacks"] / v["requests"], 4) if v["requests"] else 0.0,
             "avg_latency_ms": round(float(np.mean(v["latencies"])), 2) if v["latencies"] else 0.0,
             "total_cost_inr": round(v["cost_micro_inr"] / MICRO_INR_PER_INR, 6),
         }

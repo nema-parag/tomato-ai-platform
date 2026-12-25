@@ -8,23 +8,31 @@
     :root { --bg: #070d1a; --card: #121c30; --card2: #0d1526; --accent: #ef4444; --accent2: #f97316; --ok: #22c55e; --warn: #f59e0b; --info: #38bdf8; --text: #f8fafc; --muted: #94a3b8; --border: #23324d; }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; scrollbar-color: #334155 #0b1324; scrollbar-width: thin; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 18px 22px; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
-    h1 { margin: 0; font-size: 1.4rem; letter-spacing: -0.02em; }
-    h3 { margin: 0 0 12px 0; font-size: 0.96rem; color: #e2e8f0; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 11px; flex-wrap: nowrap; }
+    @media (max-width: 960px) { header { flex-wrap: wrap; } }
+    h1 { margin: 0; font-size: 1.32rem; letter-spacing: -0.02em; }
+    h3 { margin: 0 0 11px 0; font-size: 0.95rem; color: #e2e8f0; }
     .badge { background: linear-gradient(135deg, var(--accent), var(--accent2)); padding: 3px 9px; border-radius: 999px; font-size: 0.7rem; font-weight: 700; vertical-align: middle; margin-left: 6px; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.71rem; font-weight: 600; background: #1e293b; border: 1px solid var(--border); margin-right: 3px; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.69rem; font-weight: 600; background: #1e293b; border: 1px solid var(--border); margin-right: 3px; }
     .pill.ok { border-color: var(--ok); color: var(--ok); }
     .pill.warn { border-color: var(--warn); color: var(--warn); }
     .pill.err { border-color: var(--accent); color: var(--accent); }
     .pill.info { border-color: var(--info); color: var(--info); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 15px 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+    @media (max-width: 1100px) { .grid { grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
     .table-wrap { width: 100%; overflow-x: auto; }
-    .kpi { background: linear-gradient(180deg, #16233b, #10192b); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px; }
-    .metric-label { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
-    .metric-value { font-size: 1.15rem; font-weight: 700; margin-top: 6px; white-space: nowrap; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.79rem; }
-    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .kpi { background: linear-gradient(180deg, #16233b, #10192b); border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px; min-width: 0; }
+    .metric-label { color: var(--muted); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .metric-value { font-size: 1.02rem; font-weight: 700; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.76rem; }
+    th, td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .trunc { display: inline-block; max-width: 140px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+    .trunc-sm { display: inline-block; max-width: 96px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+    .eval-grid { display: grid; grid-template-columns: 1.1fr 1.1fr 0.9fr 0.55fr; gap: 8px; margin-bottom: 10px; align-items: end; }
+    @media (max-width: 780px) { .eval-grid { grid-template-columns: 1fr 1fr; } }
+    .eval-grid input, .eval-grid select { width: 100%; }
+    footer { color: var(--muted); font-size: 0.72rem; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
     th { color: var(--muted); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; }
     tr.clickable:hover { background: #1b2a46; cursor: pointer; }
     input, select, textarea, button { background: var(--card2); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 0.8rem; }
@@ -62,12 +70,12 @@
 </head>
 <body>
   <header>
-    <div>
+    <div style="min-width:0">
       <h1>Tomato AI Platform <span class="badge">Control Plane</span></h1>
-      <div style="color: var(--muted); font-size: 0.79rem; margin-top: 4px;">Multi-provider LLM Gateway · Policies &amp; Circuit Breakers · Budgets &amp; Keys · Prompt Registry · Evals · Shadow &amp; A/B · Async Traces</div>
+      <div style="color: var(--muted); font-size: 0.76rem; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Multi-provider Gateway · Policies &amp; Breakers · Budgets · Prompts · Evals · Shadow &amp; A/B · Traces</div>
     </div>
-    <div class="row" style="margin:0;align-items:center">
-      <label style="font-size:0.78rem;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer">
+    <div class="row" style="margin:0;align-items:center;flex-shrink:0;flex-wrap:nowrap">
+      <label style="font-size:0.76rem;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap">
         <input id="auto-refresh" type="checkbox" onchange="toggleAutoRefresh()" /> Live tail (5s)
       </label>
       <span id="live-providers" class="pill info">providers: -</span>
@@ -111,7 +119,7 @@
         <button class="secondary" onclick="refreshAll()">Apply Filters</button>
       </div>
       <div class="table-wrap">
-        <table id="traces-table"><thead><tr><th>Trace</th><th>Session</th><th>Team</th><th>Policy</th><th>Model</th><th>Toks</th><th>Cost (₹)</th><th>Lat (OH)</th><th>Cache / FB</th><th>PII</th><th>Status</th></tr></thead><tbody></tbody></table>
+        <table id="traces-table"><thead><tr><th>Trace</th><th>Team</th><th>Policy</th><th>Model</th><th>Toks</th><th>Cost ₹</th><th>Lat (OH)</th><th>Cache / FB</th><th>PII</th><th>Status</th></tr></thead><tbody></tbody></table>
       </div>
     </div>
   </div>
@@ -152,7 +160,9 @@
         <div class="field"><label>Slug</label><input id="prm-slug" placeholder="refund-policy" style="width:160px" /></div>
         <div class="field"><label>Alias (optional)</label><input id="prm-alias" placeholder="prod or staging" style="width:140px" /></div>
         <button onclick="createPrompt()">Save Version</button>
+        <button class="secondary" onclick="seedSampleSetup()">Load Sample Prompts &amp; Dataset</button>
       </div>
+      <div id="prm-msg" class="msg"></div>
       <div class="field"><label>Template ({{variables}} supported)</label><textarea id="prm-template" placeholder="System prompt template with {{brand}}..."></textarea></div>
     </div>
     <div class="card">
@@ -178,14 +188,14 @@
       </div>
       <div class="card">
         <h3>Run Prompt Comparison (v1 vs v2 across 2 models)</h3>
-        <div class="row">
+        <div class="eval-grid">
           <div class="field"><label>Team</label><select id="ev-team"></select></div>
           <div class="field"><label>Dataset</label><select id="ev-dataset"></select></div>
-          <div class="field"><label>Prompt Slug</label><input id="ev-slug" placeholder="refund-policy" value="refund-policy" style="width:130px" /></div>
-          <div class="field"><label>Versions</label><input id="ev-versions" value="1,2" style="width:65px" /></div>
+          <div class="field"><label>Prompt Slug</label><input id="ev-slug" placeholder="refund-policy" value="refund-policy" /></div>
+          <div class="field"><label>Versions</label><input id="ev-versions" value="1,2" /></div>
         </div>
-        <div class="row">
-          <div class="field" style="flex:1;min-width:260px"><label>Models (comma-sep provider:model)</label><input id="ev-models" value="gemini:gemini-3.5-flash-lite,groq:qwen/qwen3.8-27b" style="width:100%" /></div>
+        <div class="row" style="margin-bottom:0">
+          <div class="field" style="flex:1;min-width:220px"><label>Models (comma-sep provider:model)</label><input id="ev-models" value="gemini:gemini-3.5-flash-lite,groq:qwen/qwen3.8-27b" style="width:100%" /></div>
           <button onclick="runEval()">Run Eval</button>
         </div>
         <pre id="eval-status" style="display:none;"></pre>
@@ -203,18 +213,21 @@
       <div class="card">
         <h3>A/B Routing Online Metrics</h3>
         <div class="table-wrap">
-          <table id="ab-table"><thead><tr><th>Variant</th><th>Reqs</th><th>Err Rate</th><th>Avg Lat</th><th>Total Cost (₹)</th></tr></thead><tbody></tbody></table>
+          <table id="ab-table"><thead><tr><th>Variant</th><th>Reqs</th><th>Err</th><th>FB %</th><th>Avg Lat</th><th>Cost (₹)</th></tr></thead><tbody></tbody></table>
         </div>
+        <div id="ab-hint" class="msg" style="margin-top:8px"></div>
       </div>
       <div class="card">
         <h3>Shadow Traffic Comparison Report</h3>
-        <div id="shadow-kpis" class="mini-grid"></div>
+        <div id="shadow-kpis" class="mini-grid" style="display:none"></div>
         <div class="table-wrap">
           <table id="shadow-table"><thead><tr><th>Primary</th><th>Shadow</th><th>Sim</th><th>Lat (P / S)</th><th>Cost ₹ (P / S)</th></tr></thead><tbody></tbody></table>
         </div>
+        <div id="shadow-hint" class="msg" style="margin-top:8px"></div>
       </div>
     </div>
   </div>
+  <footer>Tomato AI Platform · Active persistence uses SQLite WAL locally (or ephemeral <code>/tmp</code> per container on serverless Vercel unless <code>REDIS_URL</code> / <code>QDRANT_URL</code> / <code>CLICKHOUSE_URL</code> are configured).</footer>
 
   <!-- Trace Detail Modal -->
   <div id="trace-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
@@ -353,11 +366,28 @@
         return `<tr><td><b>${esc(p)}</b></td><td>${info.requests}</td><td>${(info.error_rate*100).toFixed(1)}%</td><td>${info.p95_provider_latency_ms} ms</td><td><span class="pill ${cls}">${st}</span></td></tr>`;
       }).join('');
 
-      // Traces
+      // Traces (compact widths with tooltips so Status is always visible at 1280px)
       _lastTraces = tRes.traces || [];
-      document.querySelector('#traces-table tbody').innerHTML = _lastTraces.map((t, i) =>
-        `<tr class="clickable" onclick="openTrace(${i})"><td>${esc(t.trace_id)}</td><td>${esc(t.session_id || '-')}</td><td>${esc(t.team_id)}</td><td>${esc(t.route_policy)}</td><td>${esc(t.resolved_provider)}/${esc(t.resolved_model)}</td><td>${t.total_tokens}</td><td>₹${t.cost_inr.toFixed(6)}</td><td>${t.latency_ms.toFixed(0)} (${t.gateway_overhead_ms.toFixed(1)})</td><td>${t.cache_hit ? '<span class="pill ok">HIT</span>' : 'MISS'} ${t.fallback_triggered ? '<span class="pill warn">FB</span>' : ''}</td><td>${(t.pii_redacted || []).length ? '<span class="pill info">'+esc(t.pii_redacted.join(','))+'</span>' : '-'}</td><td>${t.status_code}${t.error_code ? ' ' + esc(t.error_code) : ''}</td></tr>`
-      ).join('');
+      document.querySelector('#traces-table tbody').innerHTML = _lastTraces.length ? _lastTraces.map((t, i) => {
+        const modelStr = `${t.resolved_provider}/${t.resolved_model}`;
+        const piiList = (t.pii_redacted || []).join(',');
+        const stLabel = `${t.status_code}${t.error_code ? ' ' + t.error_code : ''}`;
+        const stCls = t.status_code >= 400 ? 'err' : 'ok';
+        const trcShort = t.trace_id.length > 12 ? t.trace_id.slice(0, 10) + '..' : t.trace_id;
+        const teamShort = t.team_id.length > 12 ? t.team_id.slice(0, 11) + '..' : t.team_id;
+        return `<tr class="clickable" onclick="openTrace(${i})">
+          <td title="${esc(t.trace_id)}${t.session_id ? ' · session: ' + esc(t.session_id) : ''}">${esc(trcShort)}</td>
+          <td title="${esc(t.team_id)}">${esc(teamShort)}</td>
+          <td>${esc(t.route_policy)}</td>
+          <td title="${esc(modelStr)}"><span class="trunc">${esc(modelStr)}</span></td>
+          <td>${t.total_tokens}</td>
+          <td>₹${t.cost_inr.toFixed(5)}</td>
+          <td>${t.latency_ms.toFixed(0)} (${t.gateway_overhead_ms.toFixed(1)})</td>
+          <td>${t.cache_hit ? '<span class="pill ok">HIT</span>' : '<span class="pill">MISS</span>'}${t.fallback_triggered ? '<span class="pill warn">FB</span>' : ''}</td>
+          <td title="${esc(piiList)}">${piiList ? '<span class="pill info trunc-sm">'+esc(piiList)+'</span>' : '-'}</td>
+          <td title="${esc(stLabel)}"><span class="pill ${stCls}">${esc(stLabel.length > 18 ? stLabel.slice(0, 16) + '..' : stLabel)}</span></td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="10" style="color:var(--muted)">No traces recorded yet on this instance.</td></tr>';
 
       // Teams table + accurate red/amber/green budget bars
       const teams = tmRes.teams || [];
@@ -385,26 +415,28 @@
             <option value="fastest" ${t.routing_policy==='fastest'?'selected':''}>fastest</option>
             <option value="best_quality" ${t.routing_policy==='best_quality'?'selected':''}>best_quality</option>
           </select></td>
-          <td><input id="blk-${t.team_id}" value="${esc((t.blocked_topics||[]).join(','))}" style="width:110px" /></td>
+          <td><input id="blk-${t.team_id}" value="${esc((t.blocked_topics||[]).join(','))}" title="${esc((t.blocked_topics||[]).join(', '))}" style="width:155px" /></td>
           <td><input id="shd-${t.team_id}" value="${esc(t.shadow_model||'')}" placeholder="provider:model" style="width:140px" /></td>
           <td><input id="shr-${t.team_id}" type="number" step="0.1" min="0" max="1" title="Shadow sample rate (0.0 - 1.0)" value="${t.shadow_sample_rate||0}" style="width:52px" /></td>
           <td><button class="small" onclick="updateTeam('${t.team_id}')">Save</button> <button class="secondary small" onclick="showKeys('${t.team_id}')">Keys</button></td>
         </tr>`;
       }).join('');
 
-      // Prompts (clean alias pills + template preview modal + promote ANY version)
+      // Prompts (clean alias pills + empty state + template preview modal + promote ANY version)
       _lastPrompts = pRes.prompts || [];
-      document.querySelector('#prompts-table tbody').innerHTML = _lastPrompts.map((p, idx) => {
+      document.querySelector('#prompts-table tbody').innerHTML = _lastPrompts.length ? _lastPrompts.map((p, idx) => {
         const aliasPills = Object.entries(p.aliases || {}).map(([k, v]) => `<span class="pill ok">${esc(k)}: v${v}</span>`).join('') || '-';
         const btns = (p.versions || []).map(v =>
           `<button class="small ${p.aliases?.prod === v.version ? '' : 'secondary'}" style="margin-right:4px" onclick="promotePrompt('${p.team_id}','${p.slug}',${v.version})">v${v.version} → prod</button>`
         ).join('') + `<button class="secondary small" onclick="openPromptPreview(${idx})">View</button>`;
         return `<tr><td>${esc(p.team_id)}</td><td><b>${esc(p.slug)}</b></td><td>${aliasPills}</td><td>${btns}</td></tr>`;
-      }).join('');
+      }).join('') : '<tr><td colspan="4" style="color:var(--muted);padding:12px 6px">No prompts registered yet. Save a version above or click <b>Load Sample Prompts &amp; Dataset</b> to try zero-deploy promotion and evals.</td></tr>';
 
       // Datasets dropdown & auto-sync default prompt slug to first real prompt
       const dsets = dsRes.datasets || [];
-      document.getElementById('ev-dataset').innerHTML = dsets.map(d => `<option value="${esc(d.dataset_id)}">${esc(d.name)} (${d.count})</option>`).join('');
+      document.getElementById('ev-dataset').innerHTML = dsets.length
+        ? dsets.map(d => `<option value="${esc(d.dataset_id)}">${esc(d.name)} (${d.count})</option>`).join('')
+        : '<option value="" disabled selected>No datasets — create one first</option>';
       const evSlugEl = document.getElementById('ev-slug');
       if (evSlugEl && _lastPrompts.length && !_lastPrompts.some(p => p.slug === evSlugEl.value)) {
         evSlugEl.value = _lastPrompts[0].slug;
@@ -423,57 +455,96 @@
         </div>
       `).join('') : '<div style="color:var(--muted)">No eval runs yet.</div>';
 
-      // A/B & Shadow compact summary + comparison table
+      // A/B & Shadow compact summary + comparison table (aligned headers when empty)
       const ab = o.ab_metrics || {};
-      document.querySelector('#ab-table tbody').innerHTML = Object.keys(ab).length ? Object.entries(ab).map(([k, v]) =>
-        `<tr><td><b>${esc(k)}</b></td><td>${v.requests}</td><td>${(v.error_rate*100).toFixed(1)}%</td><td>${v.avg_latency_ms} ms</td><td>₹${v.total_cost_inr.toFixed(6)}</td></tr>`
-      ).join('') : '<tr><td colspan="5" style="color:var(--muted)">No A/B traffic yet.</td></tr>';
+      const hasAb = Object.keys(ab).length > 0;
+      document.querySelector('#ab-table tbody').innerHTML = hasAb ? Object.entries(ab).map(([k, v]) =>
+        `<tr><td><b>${esc(k)}</b></td><td>${v.requests}</td><td>${(v.error_rate*100).toFixed(1)}%</td><td>${((v.fallback_rate||0)*100).toFixed(0)}%</td><td>${v.avg_latency_ms} ms</td><td>₹${v.total_cost_inr.toFixed(6)}</td></tr>`
+      ).join('') : '<tr><td colspan="6" style="color:var(--muted)">No A/B traffic yet.</td></tr>';
+      document.getElementById('ab-hint').textContent = hasAb
+        ? 'FB % tracks how often the assigned A/B arm fell back to another provider (e.g. on 429).'
+        : 'Enable A/B routing by setting ab_config on a team via PATCH /api/teams/{id}.';
 
       const sh = mRes.shadow || {};
-      document.getElementById('shadow-kpis').innerHTML = sh.count ? [
-        ['Comparisons', sh.count],
-        ['Avg Similarity', (sh.avg_semantic_similarity ?? 0).toFixed(3)],
-        ['Avg Lat (P/S)', `${sh.avg_primary_latency_ms} / ${sh.avg_shadow_latency_ms} ms`],
-        ['Total Cost ₹ (P/S)', `${(sh.total_primary_cost_inr??0).toFixed(5)} / ${(sh.total_shadow_cost_inr??0).toFixed(5)}`],
-      ].map(([l, v]) => `<div class="mini-stat"><div class="metric-label">${l}</div><div style="font-weight:700;margin-top:3px;font-size:0.9rem">${v}</div></div>`).join('') : '';
+      const shKpiEl = document.getElementById('shadow-kpis');
+      if (sh.count) {
+        shKpiEl.style.display = 'grid';
+        shKpiEl.innerHTML = [
+          ['Comparisons', sh.count],
+          ['Avg Similarity', (sh.avg_semantic_similarity ?? 0).toFixed(3)],
+          ['Avg Lat (P/S)', `${sh.avg_primary_latency_ms} / ${sh.avg_shadow_latency_ms} ms`],
+          ['Total Cost ₹ (P/S)', `${(sh.total_primary_cost_inr??0).toFixed(5)} / ${(sh.total_shadow_cost_inr??0).toFixed(5)}`],
+        ].map(([l, v]) => `<div class="mini-stat"><div class="metric-label">${l}</div><div style="font-weight:700;margin-top:3px;font-size:0.9rem">${v}</div></div>`).join('');
+      } else {
+        shKpiEl.style.display = 'none';
+        shKpiEl.innerHTML = '';
+      }
       document.querySelector('#shadow-table tbody').innerHTML = (sh.comparisons || []).slice(0, 12).map(c =>
         `<tr><td>${esc(c.primary_provider)}/${esc(c.primary_model)}</td><td>${esc(c.shadow_provider)}/${esc(c.shadow_model)}</td><td>${Number(c.semantic_similarity).toFixed(3)}</td><td>${c.primary_latency_ms} / ${c.shadow_latency_ms} ms</td><td>${(c.primary_cost_micro_inr/1e6).toFixed(6)} / ${(c.shadow_cost_micro_inr/1e6).toFixed(6)}</td></tr>`
       ).join('') || '<tr><td colspan="5" style="color:var(--muted)">No shadow comparisons yet.</td></tr>';
+      document.getElementById('shadow-hint').textContent = sh.count
+        ? 'Shadow runs are isolated from circuit breakers and never add latency to client responses.'
+        : 'Enable shadow traffic in Teams → Shadow Model + Sample (0.0–1.0), then click Save.';
+    }
+
+    async function renderKeysModal(teamId) {
+      const [keysResp, usageResp] = await Promise.all([
+        fetch('/api/teams/' + encodeURIComponent(teamId) + '/keys'),
+        fetch('/api/teams/' + encodeURIComponent(teamId) + '/usage'),
+      ]);
+      const data = keysResp.ok ? await keysResp.json() : { keys: [] };
+      let usageHtml = '';
+      if (usageResp.ok) {
+        const usage = await usageResp.json();
+        const over = usage.spend_inr >= usage.budget_inr && usage.spend_inr > 0;
+        usageHtml = `Spend: <b style="color:${over?'var(--accent)':'var(--text)'}">₹${usage.spend_inr} / ₹${usage.budget_inr}</b> · Tokens: <b>${usage.tokens_used} / ${usage.token_budget}</b>`;
+      } else {
+        usageHtml = `<span style="color:var(--warn)">Usage unavailable on this instance (HTTP ${usageResp.status}). Click Refresh or attach REDIS_URL for shared state.</span>`;
+      }
+      const keyRows = (data.keys || []).length
+        ? data.keys.map(k => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><code>${esc(k.key_prefix)}...</code> <span class="pill ${k.active?'ok':'err'}">${k.active?'active':'revoked'}</span> ${k.active ? `<button class="secondary small" onclick="revokeKey('${esc(k.key_prefix)}','${esc(teamId)}')">Revoke</button>` : ''}</div>`).join('')
+        : `<div class="msg">${keysResp.ok ? 'No keys found on this instance.' : 'Keys could not be loaded (HTTP ' + keysResp.status + ').'}</div>`;
+      document.getElementById('keys-modal-body').innerHTML = `
+        <div style="margin-bottom:12px;font-size:0.82rem;color:var(--muted)">
+          ${usageHtml}
+          ${usageResp.ok ? `<button class="small" style="margin-left:10px" onclick="issueKey('${esc(teamId)}')">+ Issue New Key</button>` : ''}
+        </div>
+        ${keyRows}
+      `;
     }
 
     async function showKeys(teamId) {
       document.getElementById('keys-modal-title').textContent = `API Keys & Usage — ${teamId}`;
       document.getElementById('keys-modal-new').style.display = 'none';
-      const [data, usage] = await Promise.all([
-        fetch('/api/teams/' + teamId + '/keys').then(r => r.json()),
-        fetch('/api/teams/' + teamId + '/usage').then(r => r.json()),
-      ]);
-      const over = usage.spend_inr >= usage.budget_inr && usage.spend_inr > 0;
-      document.getElementById('keys-modal-body').innerHTML = `
-        <div style="margin-bottom:12px;font-size:0.82rem;color:var(--muted)">
-          Spend: <b style="color:${over?'var(--accent)':'var(--text)'}">₹${usage.spend_inr} / ₹${usage.budget_inr}</b> · Tokens: <b>${usage.tokens_used} / ${usage.token_budget}</b>
-          <button class="small" style="margin-left:10px" onclick="issueKey('${teamId}')">+ Issue New Key</button>
-        </div>
-        ${(data.keys || []).map(k => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><code>${esc(k.key_prefix)}...</code> <span class="pill ${k.active?'ok':'err'}">${k.active?'active':'revoked'}</span> ${k.active ? `<button class="secondary small" onclick="revokeKey('${esc(k.key_prefix)}','${teamId}')">Revoke</button>` : ''}</div>`).join('')}
-      `;
+      document.getElementById('keys-modal-body').innerHTML = '<div class="msg">Loading keys &amp; usage...</div>';
       document.getElementById('keys-modal').classList.add('open');
+      await renderKeysModal(teamId);
     }
 
     async function issueKey(teamId) {
-      const res = await fetch('/api/teams/' + teamId + '/keys', { method: 'POST' }).then(r => r.json());
+      const r = await fetch('/api/teams/' + encodeURIComponent(teamId) + '/keys', { method: 'POST' });
+      const res = await r.json();
       const box = document.getElementById('keys-modal-new');
       box.style.display = 'block';
-      box.textContent = 'New key issued (copy now — shown once):\n' + res.api_key;
-      const data = await fetch('/api/teams/' + teamId + '/keys').then(r => r.json());
-      const usage = await fetch('/api/teams/' + teamId + '/usage').then(r => r.json());
-      const over = usage.spend_inr >= usage.budget_inr && usage.spend_inr > 0;
-      document.getElementById('keys-modal-body').innerHTML = `
-        <div style="margin-bottom:12px;font-size:0.82rem;color:var(--muted)">
-          Spend: <b style="color:${over?'var(--accent)':'var(--text)'}">₹${usage.spend_inr} / ₹${usage.budget_inr}</b> · Tokens: <b>${usage.tokens_used} / ${usage.token_budget}</b>
-          <button class="small" style="margin-left:10px" onclick="issueKey('${teamId}')">+ Issue New Key</button>
-        </div>
-        ${(data.keys || []).map(k => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><code>${esc(k.key_prefix)}...</code> <span class="pill ${k.active?'ok':'err'}">${k.active?'active':'revoked'}</span> ${k.active ? `<button class="secondary small" onclick="revokeKey('${esc(k.key_prefix)}','${teamId}')">Revoke</button>` : ''}</div>`).join('')}
-      `;
+      box.textContent = r.ok ? 'New key issued (copy now — shown once):\n' + res.api_key : 'Error: ' + JSON.stringify(res);
+      await renderKeysModal(teamId);
+    }
+
+    async function seedSampleSetup() {
+      const msg = document.getElementById('prm-msg');
+      msg.className = 'msg';
+      msg.textContent = 'Seeding sample prompt v1/v2 and golden dataset...';
+      let teamId = document.getElementById('prm-team').value;
+      if (!teamId) {
+        const tr = await fetch('/api/teams', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: 'demo-refunds', rpm: 60, budget_inr: 100, routing_policy: 'cheapest' }) }).then(r => r.json());
+        teamId = tr.team_id;
+      }
+      await fetch('/api/prompts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ team_id: teamId, slug: 'refund-policy', template: 'You are {{brand}} support. Answer the customer politely.', variables: ['brand'], alias: 'prod' }) });
+      await fetch('/api/prompts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ team_id: teamId, slug: 'refund-policy', template: 'You are {{brand}} support. If an order is damaged or cold within 4 hours and under 500 INR, start your answer with ELIGIBLE.', variables: ['brand'] }) });
+      await fetch('/api/evals/datasets', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ team_id: teamId, name: 'refund-golden', items: [{ variables: { brand: 'Tomato' }, input: 'My 340 INR order arrived cold 2 hours ago.', expected_contains: ['ELIGIBLE'] }] }) });
+      msg.className = 'msg ok';
+      msg.textContent = 'Loaded refund-policy (v1 prod, v2 draft) + refund-golden dataset. Open Evals tab to compare v1 vs v2!';
+      refreshAll();
     }
 
     async function revokeKey(prefix, teamId) {

@@ -564,14 +564,92 @@ class TomatoPlatformTestSuite(unittest.IsolatedAsyncioTestCase):
                             client.get("/api/teams", headers={"X-Admin-Token": "top-secret-admin"}).status_code,
                             200,
                         )
-                        # UI, health, and eval hooks stay reachable
-                        self.assertEqual(client.get("/health").status_code, 200)
+                        # UI, health, and eval hooks stay reachable + security headers set
+                        h_resp = client.get("/health")
+                        self.assertEqual(h_resp.status_code, 200)
+                        self.assertEqual(h_resp.headers.get("x-content-type-options"), "nosniff")
+                        self.assertEqual(h_resp.headers.get("x-frame-options"), "DENY")
                         self.assertEqual(client.get("/ui").status_code, 200)
                         self.assertEqual(client.get("/api/eval/providers").status_code, 200)
                 finally:
                     api_mod.engine.store.close()
                     api_mod.orders_db._conn.close()
                     sys.modules.pop("api.index", None)
+
+    async def test_policy_cache_partition_validation_stream_ema_and_ab_fallback(self) -> None:
+        from pydantic import ValidationError
+        from tomato_core.schemas import ChatCompletionRequest
+
+        # 1. Empty messages[] rejected at schema validation layer (no wasted provider call)
+        with self.assertRaises(ValidationError):
+            ChatCompletionRequest(model="auto", messages=[])
+
+        # 2. X-Tomato-Policy override MUST partition semantic cache (no cross-policy HIT)
+        msg = [{"role": "user", "content": "Explain refund SLA window briefly"}]
+        c_cheap = await self.engine.handle_chat_completion(
+            payload={"model": "auto", "temperature": 0.0, "messages": msg},
+            auth_header=f"Bearer {self.api_key}",
+            policy_header="cheapest",
+        )
+        c_qual = await self.engine.handle_chat_completion(
+            payload={"model": "auto", "temperature": 0.0, "messages": msg},
+            auth_header=f"Bearer {self.api_key}",
+            policy_header="best_quality",
+        )
+        self.assertEqual(c_cheap.headers["X-Tomato-Cache"], "MISS")
+        self.assertEqual(c_qual.headers["X-Tomato-Cache"], "MISS")
+
+        # 3. Streaming updates EMA latency for fastest policy
+        before_ema = self.engine.router._ema_latency_ms.copy()
+        s_meta = await self.engine.handle_chat_completion(
+            payload={"model": "auto", "stream": True, "messages": [{"role": "user", "content": "EMA stream test"}]},
+            auth_header=f"Bearer {self.api_key}",
+        )
+        assert s_meta.stream is not None
+        _ = [chunk async for chunk in s_meta.stream]
+        prov_used = s_meta.headers["X-Tomato-Provider"]
+        model_used = s_meta.headers["X-Tomato-Model"]
+        ema_key = f"{prov_used}:{model_used}"
+        self.assertNotEqual(self.engine.router._ema_latency_ms[ema_key], before_ema[ema_key])
+
+        # 4. Mid-stream error emits status_code=502 + error_code='mid_stream_error'
+        class MidStreamFailAdapter(MockProviderAdapter):
+            async def stream(self, model: str, payload: Dict[str, Any], timeout_sec: float = 20.0):
+                yield {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "hi"}}]}
+                raise RuntimeError("socket reset mid-stream")
+
+        mid_engine = TomatoGatewayEngine(
+            settings=self.settings,
+            store=self.engine.store,
+            adapters={"gemini": MidStreamFailAdapter("gemini")},
+        )
+        m_res = await mid_engine.handle_chat_completion(
+            payload={"model": "auto", "stream": True, "messages": [{"role": "user", "content": "boom"}]},
+            auth_header=f"Bearer {self.api_key}",
+        )
+        assert m_res.stream is not None
+        _ = [chunk async for chunk in m_res.stream]
+        await mid_engine.tracer.flush_now()
+        m_trace = next(t for t in self.engine.store.query_traces(limit=20) if t["trace_id"] == m_res.trace_id)
+        self.assertEqual(m_trace["status_code"], 502)
+        self.assertEqual(m_trace["error_code"], "mid_stream_error")
+
+        # 5. ab_metrics exposes fallback_count and fallback_rate
+        self.engine.store.insert_traces_batch([
+            {
+                "trace_id": "trc_ab_fb_1", "session_id": "s1", "team_id": self.team.team_id,
+                "api_key_prefix": "tm_test", "route_policy": "cheapest", "requested_model": "auto",
+                "resolved_provider": "gemini", "resolved_model": "gemini-3.5-flash-lite",
+                "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10, "cost_micro_inr": 100,
+                "latency_ms": 100.0, "gateway_overhead_ms": 1.0, "provider_latency_ms": 99.0, "retry_wait_ms": 0.0,
+                "cache_hit": 0, "fallback_triggered": 1, "fallback_chain_json": '["groq:429"]',
+                "pii_redacted_json": "[]", "schema_repaired": 0, "ab_variant": "arm_groq",
+                "status_code": 200, "error_code": None, "created_at": 1e10,
+            }
+        ])
+        ab = compute_observability_metrics(self.engine.store)["ab_metrics"]["arm_groq"]
+        self.assertEqual(ab["fallback_count"], 1)
+        self.assertEqual(ab["fallback_rate"], 1.0)
 
 
 if __name__ == "__main__":

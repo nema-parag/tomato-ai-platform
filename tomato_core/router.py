@@ -263,9 +263,12 @@ class PolicyRouter:
                 continue
 
             try:
+                t_first = time.monotonic()
                 agen = adapter.stream(spec.model_id, payload, timeout_sec=timeout_sec)
                 first_chunk = await asyncio.wait_for(agen.__anext__(), timeout=timeout_sec)
+                ttfb_ms = (time.monotonic() - t_first) * 1000.0
                 breaker.record_success()
+                self._record_ema_latency(provider, spec.model_id, ttfb_ms)
                 fallback_triggered = idx > 0 or len(fallback_chain) > 0
                 return spec, first_chunk, agen, fallback_triggered, fallback_chain
             except StopAsyncIteration:

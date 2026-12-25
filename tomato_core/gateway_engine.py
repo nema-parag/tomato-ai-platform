@@ -403,7 +403,7 @@ class TomatoGatewayEngine:
         response_format = clean_payload.get("response_format")
         cacheable = (not is_stream) and self.cache.is_cacheable(tools, temperature, sanitized_messages, no_cache)
         partition_key = self.cache.build_partition_key(
-            f"{requested_model}:{team.routing_policy}",
+            f"{requested_model}:{effective_policy}",
             prompt_version_tag,
             response_format,
         )
@@ -426,7 +426,7 @@ class TomatoGatewayEngine:
                         "session_id": session_id,
                         "team_id": team.team_id,
                         "api_key_prefix": key_prefix,
-                        "route_policy": team.routing_policy,
+                        "route_policy": effective_policy,
                         "requested_model": requested_model,
                         "resolved_provider": "semantic_cache",
                         "resolved_model": cached_resp.get("model", requested_model),
@@ -727,6 +727,7 @@ class TomatoGatewayEngine:
             completion_tokens = 0
             chunk_proc_ms = 0.0
             t_prov_start = t_pre_prov
+            stream_err_code: Optional[str] = None
 
             def _capture_usage(ch: Dict[str, Any]) -> None:
                 nonlocal prompt_tokens, completion_tokens
@@ -749,6 +750,7 @@ class TomatoGatewayEngine:
                     chunk_proc_ms += (time.monotonic() - tc) * 1000.0
                     yield out_line
             except Exception as exc:
+                stream_err_code = "mid_stream_error"
                 err_frame = {"error": {"message": str(exc), "code": "mid_stream_error"}}
                 yield f"data: {json.dumps(err_frame)}\n\n"
             finally:
@@ -781,7 +783,8 @@ class TomatoGatewayEngine:
                         "fallback_chain": fallback_chain,
                         "pii_redacted": pii_types,
                         "ab_variant": plan.ab_variant,
-                        "status_code": 200,
+                        "status_code": 502 if stream_err_code else 200,
+                        "error_code": stream_err_code,
                     }
                 )
 

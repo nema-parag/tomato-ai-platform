@@ -49,7 +49,7 @@ class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     model: str = "auto"
-    messages: List[ChatMessage]
+    messages: List[ChatMessage] = Field(min_length=1)
     temperature: Optional[float] = 0.0
     max_tokens: Optional[int] = 1024
     stream: bool = False

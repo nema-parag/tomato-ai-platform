@@ -1,7 +1,8 @@
 # Tomato AI Platform — Production LLM Gateway
 
 **Live Demo (Vercel):** [https://tomato-ai-platform-gamma.vercel.app](https://tomato-ai-platform-gamma.vercel.app)  
-**GitHub Repository:** [https://github.com/nema-parag/tomato-ai-platform](https://github.com/nema-parag/tomato-ai-platform)
+**GitHub Repository:** [https://github.com/nema-parag/tomato-ai-platform](https://github.com/nema-parag/tomato-ai-platform)  
+[![CI](https://github.com/nema-parag/tomato-ai-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/nema-parag/tomato-ai-platform/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Internal multi-provider LLM platform built for 40 product teams: an OpenAI-compatible gateway (`POST /v1/chat/completions`, `GET /v1/models`) with policy routing (`cheapest` / `fastest` / `best_quality` + per-route `X-Tomato-Policy`), circuit-breaker fallbacks (shadow-isolated & 429-aware), micro-INR budgets & key rotation, stateless HMAC-SHA256 signed API keys for serverless horizontal scaling, tenant-isolated semantic caching (live `gemini-embedding-001` embeddings + Qdrant REST support), PII/topic/schema guardrails (English + Hindi), a zero-deploy prompt registry with cross-process hot reload, offline evals, non-blocking async tracing (Redis Streams / ClickHouse HTTP / SQLite WAL), Prometheus `/metrics`, a reference refund-resolution agent, shadow traffic, A/B routing, and an MCP analytics server (`mcp 1.x` & `2.x`).
 
@@ -67,7 +68,7 @@ The repository includes [vercel.json](vercel.json) and a unified FastAPI entrypo
 
 ### 3. Run Tests & Load Benchmark Locally (Zero External Services Needed)
 ```bash
-python -m unittest -v tests/test_platform.py   # 11 tests (M1–M8, G2, sync, HMAC keys, ADMIN_TOKEN)
+python -m unittest -v tests/test_platform.py   # 12 tests (M1–M8, G2, sync, HMAC keys, ADMIN_TOKEN, policy cache, stream EMA)
 python -m scripts.load_test --mode engine --concurrency 50 --rounds 2
 python -m scripts.demo_e2e
 python -m scripts.verify_live   # full 15-check live acceptance suite against running services

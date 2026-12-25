@@ -9,8 +9,11 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional Postgres service for future Control Plane migration.
+  # Current services persist to SQLite WAL (/app/data/tomato_platform.db); start with: docker compose --profile optional up
   postgres:
     image: postgres:16-alpine
+    profiles: ["optional"]
     environment:
       POSTGRES_USER: tomato
       POSTGRES_PASSWORD: tomato_dev_password
