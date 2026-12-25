@@ -123,12 +123,26 @@ class PlatformStore:
         db_path: str = "./tomato_platform.db",
         stateless_keys: bool = False,
         signing_secret: str = "",
+        redis_url: str = "",
+        redis_client: Any = None,
     ) -> None:
         if db_path.startswith("sqlite:///"):
             db_path = db_path.replace("sqlite:///", "", 1)
         self.db_path = db_path
         self.stateless_keys = stateless_keys
         self._signing_secret = signing_secret
+        self._redis: Any = None
+        if redis_client is not None:
+            self._redis = redis_client
+        elif redis_url:
+            try:
+                import redis  # type: ignore
+
+                client = redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=1.5)
+                client.ping()
+                self._redis = client
+            except Exception:
+                self._redis = None
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -146,6 +160,7 @@ class PlatformStore:
         self._key_cache: Dict[str, Tuple[str, str]] = {}  # key_hash -> (team_id, key_prefix)
         self._team_cache: Dict[str, TeamRecord] = {}
         self._teams_version: int = self.get_state_version("teams")
+        self._redis_teams_version: int = 0
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -305,6 +320,47 @@ class PlatformStore:
             ).fetchone()
             return int(row["version"]) if row else 1
 
+    def _team_to_dict(self, t: TeamRecord, created_at: Optional[float] = None) -> Dict[str, Any]:
+        return {
+            "team_id": t.team_id,
+            "name": t.name,
+            "rpm": t.rpm,
+            "budget_micro_inr": t.budget_micro_inr,
+            "token_budget": t.token_budget,
+            "routing_policy": t.routing_policy,
+            "blocked_topics": t.blocked_topics,
+            "cache_threshold": t.cache_threshold,
+            "cache_ttl_sec": t.cache_ttl_sec,
+            "shadow_model": t.shadow_model,
+            "shadow_sample_rate": t.shadow_sample_rate,
+            "ab_config": t.ab_config,
+            "created_at": created_at if created_at is not None else time.time(),
+        }
+
+    def _dict_to_team(self, d: Dict[str, Any]) -> TeamRecord:
+        return TeamRecord(
+            team_id=str(d["team_id"]),
+            name=str(d["name"]),
+            rpm=int(d["rpm"]),
+            budget_micro_inr=int(d["budget_micro_inr"]),
+            token_budget=int(d["token_budget"]),
+            routing_policy=str(d.get("routing_policy") or "cheapest"),
+            blocked_topics=list(d.get("blocked_topics") or []),
+            cache_threshold=float(d.get("cache_threshold", 0.94)),
+            cache_ttl_sec=int(d.get("cache_ttl_sec", 1800)),
+            shadow_model=d.get("shadow_model"),
+            shadow_sample_rate=float(d.get("shadow_sample_rate", 0.0)),
+            ab_config=d.get("ab_config"),
+        )
+
+    def _redis_bump_teams(self) -> None:
+        if self._redis is None:
+            return
+        try:
+            self._redis_teams_version = int(self._redis.incr("tomato:state:teams_ver"))
+        except Exception:
+            pass
+
     def _sync_team_cache_unlocked(self) -> None:
         row = self._conn.execute(
             "SELECT version FROM state_versions WHERE scope = 'teams'"
@@ -314,6 +370,15 @@ class PlatformStore:
             self._team_cache.clear()
             self._key_cache.clear()
             self._teams_version = cur_ver
+        if self._redis is not None:
+            try:
+                rv = int(self._redis.get("tomato:state:teams_ver") or 0)
+                if rv != self._redis_teams_version:
+                    self._team_cache.clear()
+                    self._key_cache.clear()
+                    self._redis_teams_version = rv
+            except Exception:
+                pass
 
     def _row_to_team(self, row: sqlite3.Row) -> TeamRecord:
         return TeamRecord(
@@ -395,7 +460,19 @@ class PlatformStore:
             team = self._row_to_team(row)
             self._team_cache[team_id] = team
             self._key_cache[key_hash] = (team_id, key_prefix)
-            return team, raw_key
+        if self._redis is not None:
+            try:
+                self._redis.hset("tomato:state:teams", team_id, json.dumps(self._team_to_dict(team, now)))
+                self._redis.hset(
+                    "tomato:state:api_keys",
+                    key_hash,
+                    json.dumps({"key_hash": key_hash, "key_prefix": key_prefix, "team_id": team_id, "active": True, "created_at": now}),
+                )
+                self._redis.hset("tomato:state:key_prefix", key_prefix, key_hash)
+                self._redis_bump_teams()
+            except Exception:
+                pass
+        return team, raw_key
 
     def resolve_api_key(self, raw_key: str) -> Optional[Tuple[TeamRecord, str, str]]:
         """Returns (TeamRecord, key_hash, key_prefix) or None."""
@@ -405,6 +482,21 @@ class PlatformStore:
             cached = self._key_cache.get(key_hash)
             if cached and cached[0] in self._team_cache:
                 return self._team_cache[cached[0]], key_hash, cached[1]
+            if self._redis is not None:
+                try:
+                    kraw = self._redis.hget("tomato:state:api_keys", key_hash)
+                    if kraw:
+                        kd = json.loads(kraw)
+                        if not kd.get("active", True):
+                            return None
+                        traw = self._redis.hget("tomato:state:teams", kd["team_id"])
+                        if traw:
+                            team = self._dict_to_team(json.loads(traw))
+                            self._team_cache[team.team_id] = team
+                            self._key_cache[key_hash] = (team.team_id, kd["key_prefix"])
+                            return team, key_hash, kd["key_prefix"]
+                except Exception:
+                    pass
             row = self._conn.execute(
                 "SELECT team_id, key_prefix, active FROM api_keys WHERE key_hash = ?",
                 (key_hash,),
@@ -472,6 +564,15 @@ class PlatformStore:
             self._sync_team_cache_unlocked()
             if team_id in self._team_cache:
                 return self._team_cache[team_id]
+            if self._redis is not None:
+                try:
+                    traw = self._redis.hget("tomato:state:teams", team_id)
+                    if traw:
+                        team = self._dict_to_team(json.loads(traw))
+                        self._team_cache[team_id] = team
+                        return team
+                except Exception:
+                    pass
             row = self._conn.execute("SELECT * FROM teams WHERE team_id = ?", (team_id,)).fetchone()
             if not row:
                 return None
@@ -480,6 +581,31 @@ class PlatformStore:
             return team
 
     def list_teams(self) -> List[Dict[str, Any]]:
+        if self._redis is not None:
+            try:
+                raw_vals = self._redis.hvals("tomato:state:teams")
+                if raw_vals:
+                    dicts = [json.loads(v) for v in raw_vals]
+                    dicts.sort(key=lambda d: float(d.get("created_at", 0.0)), reverse=True)
+                    return [
+                        {
+                            "team_id": t.team_id,
+                            "name": t.name,
+                            "rpm": t.rpm,
+                            "budget_inr": round(t.budget_micro_inr / MICRO_INR_PER_INR, 4),
+                            "token_budget": t.token_budget,
+                            "routing_policy": t.routing_policy,
+                            "blocked_topics": t.blocked_topics,
+                            "cache_threshold": t.cache_threshold,
+                            "cache_ttl_sec": t.cache_ttl_sec,
+                            "shadow_model": t.shadow_model,
+                            "shadow_sample_rate": t.shadow_sample_rate,
+                            "ab_config": t.ab_config,
+                        }
+                        for t in (self._dict_to_team(d) for d in dicts)
+                    ]
+            except Exception:
+                pass
         with self._lock:
             rows = self._conn.execute("SELECT * FROM teams ORDER BY created_at DESC").fetchall()
             out = []
@@ -547,16 +673,47 @@ class PlatformStore:
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM teams WHERE team_id = ?", (team_id,)).fetchone()
             if not row:
+                if self._redis is not None:
+                    try:
+                        traw = self._redis.hget("tomato:state:teams", team_id)
+                        if traw:
+                            td = json.loads(traw)
+                            for k in ("name", "rpm", "token_budget", "routing_policy", "cache_threshold", "cache_ttl_sec", "shadow_model", "shadow_sample_rate", "blocked_topics", "ab_config"):
+                                if k in updates and (k == "ab_config" or updates[k] is not None):
+                                    td[k] = updates[k]
+                            if "budget_inr" in updates and updates["budget_inr"] is not None:
+                                td["budget_micro_inr"] = int(round(float(updates["budget_inr"]) * MICRO_INR_PER_INR))
+                            team = self._dict_to_team(td)
+                            self._redis.hset("tomato:state:teams", team_id, json.dumps(td))
+                            self._redis_bump_teams()
+                            self._team_cache[team_id] = team
+                            return team
+                    except Exception:
+                        pass
                 return None
             team = self._row_to_team(row)
+            created_at = float(row["created_at"])
             self._team_cache[team_id] = team
             vrow = self._conn.execute("SELECT version FROM state_versions WHERE scope = 'teams'").fetchone()
             self._teams_version = int(vrow["version"]) if vrow else self._teams_version
-            return team
+        if self._redis is not None:
+            try:
+                self._redis.hset("tomato:state:teams", team_id, json.dumps(self._team_to_dict(team, created_at)))
+                self._redis_bump_teams()
+            except Exception:
+                pass
+        return team
 
     def insert_traces_batch(self, traces: List[Dict[str, Any]]) -> None:
         if not traces:
             return
+        if self._redis is not None:
+            try:
+                for t in traces:
+                    self._redis.lpush("tomato:state:traces", json.dumps(t))
+                self._redis.ltrim("tomato:state:traces", 0, 1999)
+            except Exception:
+                pass
         with self._lock:
             self._conn.executemany(
                 """
@@ -582,12 +739,49 @@ class PlatformStore:
             )
             self._conn.commit()
 
+    def get_trace_rows(self, cutoff: float = 0.0) -> List[Dict[str, Any]]:
+        if self._redis is not None:
+            try:
+                raw_items = self._redis.lrange("tomato:state:traces", 0, 1999)
+                rows = [json.loads(item) for item in raw_items]
+                return [r for r in rows if float(r.get("created_at", 0.0)) >= cutoff]
+            except Exception:
+                pass
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM traces WHERE created_at >= ? ORDER BY created_at DESC",
+                (cutoff,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def query_traces(
         self,
         team_id: Optional[str] = None,
         session_id: Optional[str] = None,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
+        if self._redis is not None:
+            try:
+                raw_items = self._redis.lrange("tomato:state:traces", 0, 1999)
+                out = []
+                for item in raw_items:
+                    d = json.loads(item)
+                    if team_id and d.get("team_id") != team_id:
+                        continue
+                    if session_id and d.get("session_id") != session_id:
+                        continue
+                    d["cost_inr"] = round(int(d.get("cost_micro_inr", 0)) / MICRO_INR_PER_INR, 6)
+                    d["fallback_chain"] = json.loads(d.pop("fallback_chain_json", "[]")) if isinstance(d.get("fallback_chain_json"), str) else d.get("fallback_chain", [])
+                    d["pii_redacted"] = json.loads(d.pop("pii_redacted_json", "[]")) if isinstance(d.get("pii_redacted_json"), str) else d.get("pii_redacted", [])
+                    d["cache_hit"] = bool(d.get("cache_hit"))
+                    d["fallback_triggered"] = bool(d.get("fallback_triggered"))
+                    d["schema_repaired"] = bool(d.get("schema_repaired"))
+                    out.append(d)
+                    if len(out) >= limit:
+                        break
+                return out
+            except Exception:
+                pass
         clauses = []
         params: List[Any] = []
         if team_id:
@@ -616,6 +810,12 @@ class PlatformStore:
             return out
 
     def insert_shadow_comparison(self, record: Dict[str, Any]) -> None:
+        if self._redis is not None:
+            try:
+                self._redis.lpush("tomato:state:shadows", json.dumps(record))
+                self._redis.ltrim("tomato:state:shadows", 0, 499)
+            except Exception:
+                pass
         with self._lock:
             self._conn.execute(
                 """
@@ -636,16 +836,27 @@ class PlatformStore:
             self._conn.commit()
 
     def get_shadow_report(self, team_id: Optional[str] = None) -> Dict[str, Any]:
-        with self._lock:
-            if team_id:
-                rows = self._conn.execute(
-                    "SELECT * FROM shadow_comparisons WHERE team_id = ? ORDER BY created_at DESC LIMIT 200",
-                    (team_id,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM shadow_comparisons ORDER BY created_at DESC LIMIT 200"
-                ).fetchall()
+        rows: List[Any] = []
+        used_redis = False
+        if self._redis is not None:
+            try:
+                raw_items = self._redis.lrange("tomato:state:shadows", 0, 199)
+                parsed = [json.loads(x) for x in raw_items]
+                rows = [r for r in parsed if (not team_id or r.get("team_id") == team_id)]
+                used_redis = True
+            except Exception:
+                rows = []
+        if not used_redis:
+            with self._lock:
+                if team_id:
+                    rows = self._conn.execute(
+                        "SELECT * FROM shadow_comparisons WHERE team_id = ? ORDER BY created_at DESC LIMIT 200",
+                        (team_id,),
+                    ).fetchall()
+                else:
+                    rows = self._conn.execute(
+                        "SELECT * FROM shadow_comparisons ORDER BY created_at DESC LIMIT 200"
+                    ).fetchall()
         if not rows:
             return {"count": 0, "comparisons": []}
         avg_sim = sum(r["semantic_similarity"] for r in rows) / len(rows)
@@ -667,9 +878,16 @@ class PlatformStore:
         now = time.time()
         with self._lock:
             trow = self._conn.execute("SELECT * FROM teams WHERE team_id = ?", (team_id,)).fetchone()
-            if not trow:
+            team: Optional[TeamRecord] = self._row_to_team(trow) if trow else None
+            if team is None and self._redis is not None:
+                try:
+                    traw = self._redis.hget("tomato:state:teams", team_id)
+                    if traw:
+                        team = self._dict_to_team(json.loads(traw))
+                except Exception:
+                    pass
+            if team is None:
                 raise KeyError(f"Team '{team_id}' not found")
-            team = self._row_to_team(trow)
             raw_key = None
             if self.stateless_keys and self._signing_secret:
                 raw_key = encode_stateless_key(team, self._signing_secret)
@@ -677,15 +895,45 @@ class PlatformStore:
                 raw_key = f"tm_live_{secrets.token_hex(4)}_{secrets.token_hex(16)}"
             key_prefix = raw_key[:16]
             key_hash = hash_api_key(raw_key)
-            self._conn.execute(
-                "INSERT INTO api_keys (key_hash, key_prefix, team_id, active, created_at) VALUES (?, ?, ?, 1, ?)",
-                (key_hash, key_prefix, team_id, now),
-            )
-            self._conn.commit()
+            if trow:
+                self._conn.execute(
+                    "INSERT INTO api_keys (key_hash, key_prefix, team_id, active, created_at) VALUES (?, ?, ?, 1, ?)",
+                    (key_hash, key_prefix, team_id, now),
+                )
+                self._conn.commit()
             self._key_cache[key_hash] = (team_id, key_prefix)
+        if self._redis is not None:
+            try:
+                self._redis.hset(
+                    "tomato:state:api_keys",
+                    key_hash,
+                    json.dumps({"key_hash": key_hash, "key_prefix": key_prefix, "team_id": team_id, "active": True, "created_at": now}),
+                )
+                self._redis.hset("tomato:state:key_prefix", key_prefix, key_hash)
+                self._redis_bump_teams()
+            except Exception:
+                pass
         return {"team_id": team_id, "key_prefix": key_prefix, "api_key": raw_key, "active": True, "created_at": now}
 
     def list_api_keys(self, team_id: str) -> List[Dict[str, Any]]:
+        if self._redis is not None:
+            try:
+                raw_vals = self._redis.hvals("tomato:state:api_keys")
+                if raw_vals:
+                    items = [json.loads(v) for v in raw_vals]
+                    mine = [k for k in items if k.get("team_id") == team_id]
+                    mine.sort(key=lambda k: float(k.get("created_at", 0.0)), reverse=True)
+                    return [
+                        {
+                            "key_prefix": k["key_prefix"],
+                            "team_id": k["team_id"],
+                            "active": bool(k.get("active", True)),
+                            "created_at": k.get("created_at", 0.0),
+                        }
+                        for k in mine
+                    ]
+            except Exception:
+                pass
         with self._lock:
             rows = self._conn.execute(
                 "SELECT key_prefix, team_id, active, created_at FROM api_keys WHERE team_id = ? ORDER BY created_at DESC",
@@ -702,28 +950,57 @@ class PlatformStore:
         ]
 
     def revoke_api_key(self, key_prefix: str) -> bool:
+        updated = False
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE api_keys SET active = 0 WHERE key_prefix = ?", (key_prefix,)
             )
-            if cur.rowcount == 0:
-                return False
-            self._conn.execute(
-                """
-                INSERT INTO state_versions (scope, version, updated_at)
-                VALUES ('teams', 1, ?)
-                ON CONFLICT(scope) DO UPDATE SET version = version + 1, updated_at = excluded.updated_at
-                """,
-                (time.time(),),
-            )
-            self._conn.commit()
-            self._key_cache.clear()
-            vrow = self._conn.execute("SELECT version FROM state_versions WHERE scope = 'teams'").fetchone()
-            self._teams_version = int(vrow["version"]) if vrow else self._teams_version
-        return True
+            if cur.rowcount > 0:
+                updated = True
+                self._conn.execute(
+                    """
+                    INSERT INTO state_versions (scope, version, updated_at)
+                    VALUES ('teams', 1, ?)
+                    ON CONFLICT(scope) DO UPDATE SET version = version + 1, updated_at = excluded.updated_at
+                    """,
+                    (time.time(),),
+                )
+                self._conn.commit()
+                self._key_cache.clear()
+                vrow = self._conn.execute("SELECT version FROM state_versions WHERE scope = 'teams'").fetchone()
+                self._teams_version = int(vrow["version"]) if vrow else self._teams_version
+        if self._redis is not None:
+            try:
+                key_hash = self._redis.hget("tomato:state:key_prefix", key_prefix)
+                if key_hash:
+                    kraw = self._redis.hget("tomato:state:api_keys", key_hash)
+                    if kraw:
+                        kd = json.loads(kraw)
+                        kd["active"] = False
+                        self._redis.hset("tomato:state:api_keys", key_hash, json.dumps(kd))
+                        self._redis_bump_teams()
+                        with self._lock:
+                            self._key_cache.clear()
+                        updated = True
+            except Exception:
+                pass
+        return updated
 
     def get_team_spend_totals(self, team_id: str) -> Tuple[int, int]:
         """Returns persisted (cost_micro_inr, total_tokens) from traces."""
+        if self._redis is not None:
+            try:
+                raw_items = self._redis.lrange("tomato:state:traces", 0, 1999)
+                cost = 0
+                toks = 0
+                for item in raw_items:
+                    d = json.loads(item)
+                    if d.get("team_id") == team_id:
+                        cost += int(d.get("cost_micro_inr", 0))
+                        toks += int(d.get("total_tokens", 0))
+                return cost, toks
+            except Exception:
+                pass
         with self._lock:
             row = self._conn.execute(
                 "SELECT COALESCE(SUM(cost_micro_inr), 0) AS c, COALESCE(SUM(total_tokens), 0) AS t FROM traces WHERE team_id = ?",

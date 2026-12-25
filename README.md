@@ -62,7 +62,7 @@ The repository includes [vercel.json](vercel.json) and a unified FastAPI entrypo
   - Optional security & scaling flags:
     - `ADMIN_TOKEN=<secret>` — protects `/api/teams*`, `/api/keys*`, `/api/prompts*`, and `/api/evals*` via `Authorization: Bearer <secret>` or `X-Admin-Token` (intentionally left unset on the public evaluator demo so `/ui` opens directly with zero login).
     - `STATELESS_KEYS=true` (auto-enabled on Vercel) + optional `TOMATO_SIGNING_SECRET` — issues HMAC-SHA256 signed API keys (`tm_s_...`) so concurrent serverless instances verify and auto-hydrate teams cleanly without `401` errors on cold `/tmp` SQLite instances.
-    - Optional durable shared backends: `REDIS_URL` (e.g., Upstash Redis), `QDRANT_URL`, `CLICKHOUSE_URL`
+    - Optional durable shared backends: `REDIS_URL` (auto-reads `KV_URL` / `UPSTASH_REDIS_URL` too — e.g. Upstash Redis Free Tier in Vercel Storage automatically eliminates cross-container split-brain for teams, keys/revocations, traces, spend totals, metrics, shadow comparisons, RPM limits, and budgets with zero code changes), `QDRANT_URL`, `CLICKHOUSE_URL`
 - Vercel routes `/` and `/ui` → Admin UI, `/v1/chat/completions` & `/v1/models` → Gateway, `/api/eval/*` → Eval hooks, `/api/*` → Control Plane, `/resolve` / `/orders` / `/escalations` → Refund Agent, `/metrics` → Prometheus, and `/api/mcp/*` → MCP analytics.
 - *(Note: without external Redis/Postgres/Qdrant/ClickHouse, Vercel uses writable `/tmp/tomato_platform.db` with stateless HMAC keys for reliable cross-instance auth and automatic post-request trace flushing; trace totals, budgets, and key revocations are scoped to warm instances until Redis/Postgres/ClickHouse are attached.)*
 

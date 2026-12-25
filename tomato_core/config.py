@@ -143,7 +143,14 @@ class Settings:
     database_url: str = field(
         default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./tomato_platform.db")
     )
-    redis_url: str = field(default_factory=lambda: os.getenv("REDIS_URL", ""))
+    redis_url: str = field(
+        default_factory=lambda: (
+            os.getenv("REDIS_URL")
+            or os.getenv("KV_URL")
+            or os.getenv("UPSTASH_REDIS_URL")
+            or ""
+        )
+    )
     qdrant_url: str = field(default_factory=lambda: os.getenv("QDRANT_URL", ""))
     clickhouse_url: str = field(default_factory=lambda: os.getenv("CLICKHOUSE_URL", ""))
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))

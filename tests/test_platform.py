@@ -651,6 +651,92 @@ class TomatoPlatformTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ab["fallback_count"], 1)
         self.assertEqual(ab["fallback_rate"], 1.0)
 
+    def test_shared_redis_store_eliminates_split_brain(self) -> None:
+        from tomato_core.storage import PlatformStore
+
+        class FakeRedis:
+            def __init__(self) -> None:
+                self.kv: Dict[str, Any] = {}
+                self.hashes: Dict[str, Dict[str, str]] = {}
+                self.lists: Dict[str, List[str]] = {}
+
+            def ping(self) -> bool:
+                return True
+
+            def get(self, k: str):
+                return self.kv.get(k)
+
+            def incr(self, k: str) -> int:
+                self.kv[k] = int(self.kv.get(k, 0)) + 1
+                return self.kv[k]
+
+            def hset(self, name: str, key: str, val: str) -> None:
+                self.hashes.setdefault(name, {})[key] = val
+
+            def hget(self, name: str, key: str):
+                return self.hashes.get(name, {}).get(key)
+
+            def hvals(self, name: str) -> List[str]:
+                return list(self.hashes.get(name, {}).values())
+
+            def lpush(self, name: str, val: str) -> None:
+                self.lists.setdefault(name, []).insert(0, val)
+
+            def ltrim(self, name: str, start: int, end: int) -> None:
+                self.lists[name] = self.lists.get(name, [])[start : end + 1]
+
+            def lrange(self, name: str, start: int, end: int) -> List[str]:
+                return list(self.lists.get(name, [])[start : end + 1])
+
+        shared = FakeRedis()
+        with tempfile.TemporaryDirectory() as td:
+            store_a = PlatformStore(os.path.join(td, "a.db"), redis_client=shared)
+            store_b = PlatformStore(os.path.join(td, "b.db"), redis_client=shared)
+            try:
+                team, key1 = store_a.create_team_with_key(name="redis-synced", rpm=40, budget_inr=25.0)
+                # Instance B sees team, key, and policy updates created on A immediately
+                self.assertEqual(len(store_b.list_teams()), 1)
+                self.assertEqual(store_b.get_team(team.team_id).name, "redis-synced")
+                self.assertIsNotNone(store_b.resolve_api_key(key1))
+
+                store_a.update_team(team.team_id, {"routing_policy": "best_quality"})
+                self.assertEqual(store_b.get_team(team.team_id).routing_policy, "best_quality")
+
+                # Trace written on A is visible in B's traces, usage totals, and observability metrics
+                store_a.insert_traces_batch([
+                    {
+                        "trace_id": "trc_r_1", "session_id": "sr1", "team_id": team.team_id,
+                        "api_key_prefix": key1[:16], "route_policy": "best_quality", "requested_model": "auto",
+                        "resolved_provider": "gemini", "resolved_model": "gemini-3.5-flash-lite",
+                        "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost_micro_inr": 2500,
+                        "latency_ms": 200.0, "gateway_overhead_ms": 1.2, "provider_latency_ms": 198.8, "retry_wait_ms": 0.0,
+                        "cache_hit": 0, "fallback_triggered": 0, "fallback_chain_json": "[]",
+                        "pii_redacted_json": "[]", "schema_repaired": 0, "ab_variant": "arm_a",
+                        "status_code": 200, "error_code": None, "created_at": 1e10,
+                    }
+                ])
+                self.assertEqual(len(store_b.query_traces(team_id=team.team_id)), 1)
+                self.assertEqual(store_b.get_team_spend_totals(team.team_id), (2500, 30))
+                self.assertEqual(compute_observability_metrics(store_b)["total_requests"], 1)
+
+                # Shadow written on A is visible on B
+                store_a.insert_shadow_comparison({
+                    "id": "shd_r1", "trace_id": "trc_r_1", "team_id": team.team_id,
+                    "primary_provider": "gemini", "primary_model": "gemini-3.5-flash-lite",
+                    "shadow_provider": "groq", "shadow_model": "openai/gpt-oss-120b",
+                    "primary_latency_ms": 200.0, "shadow_latency_ms": 180.0,
+                    "primary_cost_micro_inr": 2500, "shadow_cost_micro_inr": 2100,
+                    "semantic_similarity": 0.91, "shadow_status": 200, "created_at": 1e10,
+                })
+                self.assertEqual(store_b.get_shadow_report(team.team_id)["count"], 1)
+
+                # Global revocation: revoke on B immediately blocks key1 on A too
+                self.assertTrue(store_b.revoke_api_key(key1[:16]))
+                self.assertIsNone(store_a.resolve_api_key(key1))
+            finally:
+                store_a.close()
+                store_b.close()
+
 
 if __name__ == "__main__":
     unittest.main()

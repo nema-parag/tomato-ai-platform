@@ -200,11 +200,7 @@ def compute_observability_metrics(
     """Computes p50/p95 total & gateway latency, error rate, cache hit rate, spend by team, and A/B metrics."""
     now = time.time()
     cutoff = (now - window_hours * 3600.0) if window_hours else 0.0
-    with store._lock:
-        rows = store._conn.execute(
-            "SELECT * FROM traces WHERE created_at >= ? ORDER BY created_at DESC",
-            (cutoff,),
-        ).fetchall()
+    rows = store.get_trace_rows(cutoff=cutoff)
 
     if not rows:
         return {

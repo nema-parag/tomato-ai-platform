@@ -92,6 +92,7 @@ class TomatoGatewayEngine:
             self.settings.database_url,
             stateless_keys=self.settings.stateless_keys,
             signing_secret=self.settings.signing_secret,
+            redis_url=self.settings.redis_url,
         )
         self.rate_limiter = RateLimiterAndBudgetManager(redis_url=self.settings.redis_url)
         self.pii_redactor = PIIRedactor()
