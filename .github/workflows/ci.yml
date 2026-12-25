@@ -1,0 +1,23 @@
+name: Tomato AI Platform CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile check
+        run: python -m compileall -q api tomato_core services scripts tests
+      - name: Unit & integration tests (M1-M8, G2, G3, Bonus)
+        run: python -m unittest -v tests/test_platform.py
+      - name: 50-stream SSE load benchmark (<50ms p95)
+        run: python -m scripts.load_test --mode engine --concurrency 50 --rounds 2

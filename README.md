@@ -1,0 +1,121 @@
+# Tomato AI Platform — Production LLM Gateway
+
+Internal multi-provider LLM platform built for 40 product teams: an OpenAI-compatible gateway (`POST /v1/chat/completions`, `GET /v1/models`) with policy routing (`cheapest` / `fastest` / `best_quality` + per-route `X-Tomato-Policy`), circuit-breaker fallbacks (shadow-isolated & 429-aware), micro-INR budgets & key rotation, tenant-isolated semantic caching (with real `gemini-embedding-001` & Qdrant REST support), PII/topic/schema guardrails (English + Hindi), a zero-deploy prompt registry with cross-process hot reload, offline evals, non-blocking async tracing (Redis Streams / ClickHouse HTTP / SQLite WAL), Prometheus `/metrics`, a reference refund-resolution agent, shadow traffic, A/B routing, and an MCP analytics server (`mcp 1.x` & `2.x`).
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for Mermaid architecture & circuit-breaker diagrams and full walkthrough answers.
+
+## Architecture
+
+```text
+Client / Refund Agent
+  └─ POST /v1/chat/completions (Bearer key, stream=true, tools, X-Tomato-Chaos)
+       ▼
+[Gateway Data Plane — services/gateway/main.py]  <-- HOT PATH ENDS ON SOCKET FLUSH
+  1. Key Auth (SHA-256 hash + in-memory cache)
+  2. Per-Key Sliding-Window RPM (Redis Lua) + Per-Team Micro-INR/Token Budget Gate
+  3. Prompt Registry Resolution (hot-promoted aliases, zero deploy)
+  4. Input Guardrails: PII Redaction (Email, PAN, Phone, Verhoeff Aadhaar + Hindi) + Blocked Topics
+  5. Tenant-Isolated Semantic Cache (hard latency budget + entity/negation safety gates)
+  6. Policy Router (cheapest / fastest / best_quality + A/B sticky routing + Chaos hook)
+     └─ Provider Adapters: Gemini, OpenAI, Anthropic (+ deterministic Mock for CI)
+     └─ Retries + Exponential Backoff + 3-State Circuit Breaker
+  7. Output Guardrail: JSON Schema Validation + 1 Automatic Repair Retry
+  8. Non-Blocking Enqueue ──► [Async Trace Pipeline (asyncio Queue / Redis Streams)]
+                          ──► [Async Shadow Traffic Mirror]
+                                      │
+          ┌───────────────────────────┴───────────────────────────┐
+          ▼                                                       ▼
+[Control Plane & Admin UI — :8001/ui]                   [Async Workers & Tools]
+- Teams, Keys, Budgets, Policies                        - trace_worker (Redis Streams -> Store)
+- Prompt Registry + Hot Promotion                       - eval_worker (v1 vs v2 x 2 models)
+- Traces, p50/p95 Latency & Spend by Team               - refund_agent (:8002, M8 reference app)
+- Shadow Comparison Reports                             - mcp_server (Analytics MCP tools)
+```
+
+## Quick Start
+
+### 1. Run Full Multi-Service Stack (Docker Compose)
+```bash
+cp .env.example .env
+# Add at least 2 provider API keys (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY)
+# Or set USE_MOCK_PROVIDERS=true for zero-key local evaluation
+docker compose up --build
+```
+- **Gateway Data Plane:** `http://localhost:8000` (`POST /v1/chat/completions`, `GET /health`)
+- **Control Plane & Admin UI:** `http://localhost:8001/ui`
+- **Reference Refund Agent:** `http://localhost:8002/resolve`
+
+### 2. Deploy Live on Vercel (Single Public URL)
+The repository includes [vercel.json](vercel.json) and a unified FastAPI entrypoint at [api/index.py](api/index.py) that serves the Gateway, Admin Console UI, Control Plane API, M8 Refund Agent, and MCP analytics endpoints under one URL:
+- Import this GitHub repo in **Vercel → Add New Project**.
+- Set Environment Variables in Vercel:
+  - `ENABLE_EVAL_HOOKS=true`
+  - `USE_MOCK_PROVIDERS=false`
+  - `GEMINI_API_KEY` and `GROQ_API_KEY` (at least 2 real provider keys)
+  - Optional for durable cross-cold-start state: `REDIS_URL` (e.g., Upstash Redis), `QDRANT_URL`, `CLICKHOUSE_URL`
+- Vercel routes `/` and `/ui` → Admin UI, `/v1/chat/completions` & `/v1/models` → Gateway, `/api/eval/*` → Eval hooks, `/api/*` → Control Plane, `/resolve` / `/orders` / `/escalations` → Refund Agent, `/metrics` → Prometheus, and `/api/mcp/*` → MCP analytics.
+- *(Note: without external Redis/Qdrant/ClickHouse, Vercel uses writable `/tmp/tomato_platform.db` with automatic post-request trace flushing; state persists across warm invocations.)*
+
+### 3. Run Tests & Load Benchmark Locally (Zero External Services Needed)
+```bash
+python -m unittest -v tests/test_platform.py
+python -m scripts.load_test --mode engine --concurrency 50 --rounds 2
+python -m scripts.demo_e2e
+python -m scripts.verify_live   # full 15-check live acceptance suite against running services
+```
+
+## Automated Evaluation Hooks (`ENABLE_EVAL_HOOKS=true`)
+
+| Endpoint / Header | Description |
+| :--- | :--- |
+| `POST /api/eval/team` | Accepts optional `{"rpm", "budget_inr", "blocked_topics", "routing_policy"}` and returns `{"api_key", "team_id", ...}`. |
+| `GET /api/eval/providers` | Returns `{"providers": ["anthropic", "gemini", "openai"]}` (exact names accepted by the chaos header). |
+| `X-Tomato-Chaos: fail-provider=<name>` | Forces `<name>` to fail synthetically for that request only (isolated from global circuit breaker); gateway fails over transparently. |
+| `"model": "auto"` / unknown model | Routes dynamically via the team's active policy (`cheapest`, `fastest`, `best_quality`). |
+
+## Load Test Results (G2: 50 Concurrent SSE Streams)
+
+Target: **p95 gateway overhead < 50 ms** (excluding upstream provider latency).
+
+Measured via `python -m scripts.load_test --mode engine --concurrency 50 --rounds 2` (100 total concurrent SSE streams):
+
+| Metric | Measured Value |
+| :--- | :--- |
+| Concurrency | 50 simultaneous SSE streams |
+| Total Streams Completed | 100 |
+| **p50 Gateway Overhead** | **0.25 ms** |
+| **p95 Gateway Overhead** | **0.36 ms** (< 50 ms target) |
+| p99 Gateway Overhead | 0.41 ms |
+| Max Gateway Overhead | 1.66 ms |
+| Total Wall Time (incl. simulated upstream) | 0.078 s |
+
+- **Live HTTP Load Test (`python -m scripts.load_test --mode http --url http://127.0.0.1:8000 --concurrency 50`):**
+  - 50 simultaneous SSE streams completed in `0.11 s`
+  - **p50 Gateway Overhead:** **`0.08 ms`**
+  - **p95 Gateway Overhead:** **`0.52 ms`** (`< 50 ms` target)
+  - Max Gateway Overhead: `1.29 ms`
+
+Run against a live HTTP gateway with:
+```bash
+python -m scripts.load_test --mode http --url http://localhost:8000 --concurrency 50
+```
+
+## Feature Checklist
+
+- **M1 Gateway:** OpenAI-compatible `POST /v1/chat/completions`, SSE streaming (`stream: true`), tool calling across Gemini, OpenAI, and Anthropic, per-team hashed API keys.
+- **M2 Routing & Resilience:** `cheapest`, `fastest` (live EMA latency), `best_quality` policies; automatic fallback on `429`/`5xx`/timeouts with exponential backoff + jitter; 3-state circuit breaker; streaming first-chunk buffering for pre-TTFB failover; request-scoped `X-Tomato-Chaos` hook.
+- **M3 Budgets & Rate Limits:** Redis Lua sliding-window RPM per key; integer micro-INR ($1\text{ ₹} = 10^6\text{ micro-INR}$) & token budgets per team; OpenAI-formatted `429` responses with `Retry-After` & `X-RateLimit-*` headers.
+- **M4 Semantic Cache:** Tenant-isolated per `team_id` and partitioned by `(model/policy, prompt_version, schema_hash)`; configurable similarity threshold & TTL; optional real embeddings (`USE_REAL_EMBEDDINGS=true`, e.g. `gemini-embedding-001` / `text-embedding-3-small`) with cross-process deterministic `blake2b` fallback for `< 50 ms` hot paths; optional Qdrant HTTP REST backend (`QDRANT_URL`); bypasses tools and `temperature > 0.2`; literal/order-ID and negation invariance checks prevent false hits; hit-rate metrics per team; cross-process invalidation on prompt promotion.
+- **M5 Guardrails:** Pre-provider & pre-log PII redaction (Email, PAN including synthetic test PANs, Phone incl. `5-5`/`3-3-4`/Devanagari formats, Verhoeff-validated Aadhaar, plus Hindi Devanagari numeral normalization & Hindi name/address patterns); two-tier blocked-topics policy; JSON Schema output validation with 1 automatic repair retry (including prompt-injected schema enforcement for Anthropic).
+- **M6 Prompt Registry & Evals:** Immutable versioned prompts with `{{variables}}`; zero-deploy alias promotion (`prod`/`staging`) with cross-process invalidation via `state_versions`; eval runner comparing `v1` vs `v2` across 2 models on accuracy, p50/p95 latency, and ₹ cost (default Gemini model: `gemini:gemini-3.5-flash-lite`).
+- **M7 Observability:** Non-blocking async trace queue (`asyncio.Queue` -> Redis Streams -> Trace Store) covering both `200` and error responses (`400`/`404`/`422`/`429`/`5xx`); metrics endpoint & tabbed Admin UI with `p50`/`p95` latency, error rate, cache hit rate, fallback rate, circuit breakers, A/B metrics, shadow reports, and spend by team.
+- **M8 Reference Agent:** Refund-resolution agent (`services/refund_agent/`) with 4 tools over a mock orders SQLite DB, routing exclusively through `/v1/chat/completions` with `X-Session-Id` trace stitching (preserves Gemini 3.x `thought_signature` on multi-turn tool calls).
+- **G1–G3 & Bonus:** Full tabbed Admin UI (`/ui` — teams/budgets/policies editor, prompt create & promote, eval datasets & matrix runner, shadow & A/B dashboards, circuit breakers), 50-stream load test, async shadow traffic with comparison report, MCP analytics server (`services/mcp_server/server.py`, compatible with both `mcp 1.x` and `mcp 2.x`), A/B sticky weighted routing with online metrics, and Hindi PII detection.
+- **Zero-dependency `.env` loader:** `tomato_core/config.py` automatically reads `.env` without overriding explicit env vars.
+
+## Walkthrough Notes
+
+1. **Where the hot path ends:** Immediately after the last response byte (or `data: [DONE]\n\n`) flushes to the client socket. Trace persistence, shadow traffic mirroring, and evals run strictly asynchronously off the hot path.
+2. **Circuit breaker lifecycle:** `CLOSED -> OPEN` after consecutive retryable failures or >=50% rolling-window error rate; `OPEN -> HALF_OPEN` after exponential cooldown allowing bounded probe requests; `HALF_OPEN -> CLOSED` after consecutive probe successes (or back to `OPEN` on failure). Chaos faults are request-scoped and do not trip the shared breaker.
+3. **Preventing wrong semantic cache answers:** Five gates: (a) bypass when `tools` exist or `temperature > 0.2`, (b) strict `(team_id, model/policy, prompt_version, schema_hash)` partitioning, (c) exact entity/number/order-ID set equality, (d) polarity/negation token set equality, and (e) per-team TTL + instant invalidation on prompt promotion.
+4. **What breaks first at 10x traffic:** (1) Upstream provider TPM/RPM limits & connection pools -> fix via multi-key org pooling & HTTP/2; (2) semantic cache embedding/vector scan IOPS -> fix via exact-hash Redis L1 + batched local ONNX embedder + sharded Qdrant; (3) single Redis hot keys & trace stream contention -> fix via dedicated rate-limit vs trace stream clusters; (4) SSE long-lived socket FDs/memory -> fix via horizontal autoscaling on active connections and L7 proxy tuning.

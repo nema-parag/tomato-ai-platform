@@ -1,0 +1,157 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato_dev_password
+      POSTGRES_DB: tomato_platform
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    ports:
+      - "8123:8123"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  gateway:
+    build: .
+    command: uvicorn services.gateway.main:app --host 0.0.0.0 --port 8000 --workers 2
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - QDRANT_URL=http://qdrant:6333
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - DATABASE_URL=sqlite:////app/data/tomato_platform.db
+      - ENABLE_EVAL_HOOKS=true
+    volumes:
+      - tomato_data:/app/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  control-plane:
+    build: .
+    command: uvicorn services.control_plane.main:app --host 0.0.0.0 --port 8001
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - QDRANT_URL=http://qdrant:6333
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - GATEWAY_BASE_URL=http://gateway:8000
+      - DATABASE_URL=sqlite:////app/data/tomato_platform.db
+    volumes:
+      - tomato_data:/app/data
+    ports:
+      - "8001:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+
+  trace-worker:
+    build: .
+    command: python -m services.trace_worker.main
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - DATABASE_URL=sqlite:////app/data/tomato_platform.db
+    volumes:
+      - tomato_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  eval-worker:
+    build: .
+    command: python -m services.eval_worker.main
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:////app/data/tomato_platform.db
+    volumes:
+      - tomato_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+
+  refund-agent:
+    build: .
+    command: uvicorn services.refund_agent.main:app --host 0.0.0.0 --port 8002
+    environment:
+      - GATEWAY_BASE_URL=http://gateway:8000
+      - ORDERS_DB_PATH=/app/data/orders.db
+    volumes:
+      - tomato_data:/app/data
+    ports:
+      - "8002:8002"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  mcp-server:
+    build: .
+    command: python -m services.mcp_server.server
+    stdin_open: true
+    tty: true
+    environment:
+      - DATABASE_URL=sqlite:////app/data/tomato_platform.db
+    volumes:
+      - tomato_data:/app/data
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  tomato_data:

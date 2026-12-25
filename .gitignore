@@ -1,0 +1,23 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Archives & OS clutter
+*.zip
+.DS_Store
+Thumbs.db
